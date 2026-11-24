@@ -4,29 +4,49 @@ import discord
 import validation
 from discord.ext import commands
 from components.pagination_view import PaginationView, ExamEmbedStrategy, ClassEmbedStrategy
-from components.schedule_components import * 
-from validation import resolve_members 
-import re, datetime , os
+from components.schedule_components import *
+from validation import resolve_members
+import re, datetime , os, asyncio
 import requests
 from bs4 import BeautifulSoup
+
+from ocr import ThaiOCREngine
+from ocr.code_extractor import extract_candidates
+from kmutnb_api import KmutnbClient, current_thai_academic_year, guess_current_semester
 # --------------------------------------------------
 #Cog Logic
 # --------------------------------------------------
 class Schedule(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self._ocr_engine = None
+        self._ocr_lock = asyncio.Lock()
+        self._kmutnb = KmutnbClient()
         try:
             if self.db is not None:
                 print("✅ Schedule Cog connection, OK.")
         except Exception as e:
             print(f"❌ Schedule Cog connection failed: {e}")
 
+    async def cog_unload(self):
+        await self._kmutnb.close()
+
+    async def _get_ocr_engine(self) -> ThaiOCREngine:
+        # Loading the ONNX sessions is blocking CPU/file work and only needs to happen once;
+        # run it off the event loop and cache it on first use of /addclassimage.
+        if self._ocr_engine is None:
+            async with self._ocr_lock:
+                if self._ocr_engine is None:
+                    loop = asyncio.get_running_loop()
+                    self._ocr_engine = await loop.run_in_executor(None, ThaiOCREngine)
+        return self._ocr_engine
+
     @property
     def db(self):
         return self.bot.db["schedules"]
-    
+
     @property
-    def examdb(self):   
+    def examdb(self):
         return self.bot.db["std_id"]
 
     @discord.app_commands.command(
@@ -258,5 +278,92 @@ class Schedule(commands.Cog):
 
         await ctx.send("เลือกรายวิชาที่ต้องการจะลบ 👇", view=view)
 
-async def setup(bot): 
+    @commands.hybrid_command(
+        name="addclassimage",
+        aliases=["aci", "ocrclass"],
+        help="อ่านรหัสวิชาจากภาพ (ตารางเรียน/ผลค้นหา) แล้วเพิ่มเข้าตารางให้ หลังให้คุณยืนยัน",
+    )
+    @validation.guild_only()
+    @discord.app_commands.describe(
+        image="ภาพหน้าจอตารางเรียนหรือผลค้นหาวิชา (เช่นจาก kmutnb-planner)",
+        year="ปีการศึกษา พ.ศ. เช่น 2569 (ค่าเริ่มต้น: ปีปัจจุบัน)",
+        semester="ภาคการศึกษา 1, 2 หรือ 3 (ค่าเริ่มต้น: เดาจากวันนี้ ตรวจสอบให้ตรงกับภาพ)",
+    )
+    async def add_class_image(
+        self,
+        ctx: commands.Context,
+        image: discord.Attachment,
+        year: str = None,
+        semester: str = None,
+    ):
+        if self.db is None:
+            return await ctx.send("❌ DB Error")
+        if not (image.content_type or "").startswith("image/"):
+            return await ctx.send("❌ กรุณาแนบไฟล์ภาพ (PNG/JPG) มาด้วย", ephemeral=True)
+
+        await ctx.defer()
+        year = year or str(current_thai_academic_year())
+        semester = semester or guess_current_semester()
+
+        image_bytes = await image.read()
+        try:
+            engine = await self._get_ocr_engine()
+            loop = asyncio.get_running_loop()
+            lines = await loop.run_in_executor(None, engine.read_bytes, image_bytes)
+        except Exception as e:
+            return await ctx.send(f"⚠️ อ่านภาพไม่สำเร็จ: {e}")
+
+        candidates = extract_candidates(lines)
+        if not candidates:
+            return await ctx.send(
+                "🤔 ไม่พบรหัสวิชา (เลข 9 หลัก) ในภาพนี้ ลองส่งภาพที่ชัดกว่านี้ หรือใช้ `/addclass` กรอกเอง"
+            )
+
+        resolved, ambiguous, not_found, api_unreachable = [], [], [], []
+        for cand in candidates:
+            try:
+                classes = await self._kmutnb.fetch_courses_by_code(year, semester, cand.course_code)
+            except Exception:
+                # Don't abort the whole command over one failed lookup -- fall back to manual
+                # entry (OCR still pre-fills the subject field) for this course and keep going,
+                # in case it's just this one request rather than the API being unreachable.
+                api_unreachable.append(cand)
+                continue
+            if not classes:
+                not_found.append(cand.course_code)
+                continue
+
+            match = None
+            if cand.section:
+                match = next(
+                    (c for c in classes if c.sectioncode.lstrip("0") == cand.section.lstrip("0")),
+                    None,
+                )
+            if match:
+                resolved.append(ResolvedCourse(match, cand.source_text))
+            elif len(classes) == 1:
+                resolved.append(ResolvedCourse(classes[0], cand.source_text))
+            else:
+                ambiguous.append(AmbiguousCourse(cand.course_code, classes, cand.source_text))
+
+        if resolved or ambiguous:
+            embed = build_ocr_review_embed(resolved, ambiguous, not_found, unmatched_text=False)
+            view = OcrReviewView(ctx.author, self.db, resolved, ambiguous, not_found)
+            view.message = await ctx.send(embed=embed, view=view)
+        elif not_found and not api_unreachable:
+            return await ctx.send(
+                f"🤔 เจอรหัสวิชาในภาพ แต่หาในเทอม {year}/{semester} ไม่เจอเลย: {', '.join(not_found)}\n"
+                "ลองระบุ `year`/`semester` ให้ตรงกับภาพ"
+            )
+
+        if api_unreachable:
+            codes = ", ".join(c.course_code for c in api_unreachable)
+            fallback_view = OcrFallbackView(ctx.author, self.db, api_unreachable)
+            await ctx.send(
+                f"⚠️ เชื่อมต่อฐานข้อมูลวิชา (reg.kmutnb.ac.th) ไม่สำเร็จสำหรับ: {codes}\n"
+                "อ่านรหัสวิชาได้แล้ว แต่ต้องกรอกวัน/เวลา/ห้องเองด้านล่าง (เลือกวันเรียนของแต่ละวิชา แล้วกรอกฟอร์มที่เปิดขึ้น):",
+                view=fallback_view,
+            )
+
+async def setup(bot):
     await bot.add_cog(Schedule(bot))

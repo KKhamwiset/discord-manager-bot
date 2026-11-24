@@ -4,7 +4,11 @@ FROM python:3.13-slim
 WORKDIR /app
 
 
-RUN apt-get update && apt-get install -y wget libkrb5-3 libgssapi-krb5-2
+# libglib2.0-0 is for opencv-python-headless (OCR engine): its wheel dynamically links
+# libgthread-2.0, which python:3.13-slim doesn't ship by default (not verified by an actual
+# build in this environment -- Docker wasn't running -- but this is a well-known requirement
+# for opencv-python-headless on slim/minimal Debian base images).
+RUN apt-get update && apt-get install -y wget libkrb5-3 libgssapi-krb5-2 libglib2.0-0
 
 #  Download MongoDB Database Tools
 RUN wget https://fastdl.mongodb.org/tools/db/mongodb-database-tools-debian10-x86_64-100.9.4.tgz && \
