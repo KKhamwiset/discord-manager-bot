@@ -6,6 +6,7 @@ import json
 import re
 import requests
 import discord
+from components import kit
 from bs4 import BeautifulSoup
 from discord.ext import commands
 import os
@@ -235,7 +236,7 @@ class SessionManage:
 
         balance = result.get("balance")
         expiry_date = result.get("expiry_date")
-        color = discord.Color.green() if balance is not None else discord.Color.orange()
+        color = kit.OK if balance is not None else kit.WARN
 
         embed = discord.Embed(
             title="💳 EasyCard Transaction History",
@@ -338,7 +339,7 @@ class EasyCard(commands.Cog):
                 embed = discord.Embed(
                     title="❌ ไม่พบข้อมูล EasyCard ของคุณ",
                     description="กรุณาเพิ่มข้อมูล EasyCard ของคุณก่อน",
-                    color=discord.Color.red(),
+                    color=kit.ERR,
                 )
 
                 await status_message.edit(
@@ -371,38 +372,46 @@ class EasyCard(commands.Cog):
         help="Add EasyCard to your account",
     )
     async def addcard(self, ctx: commands.Context, card_number: str | None = None):
+        if ctx.guild is None:
+            return await ctx.send(embed=kit.error(description="ใช้คำสั่งนี้ในเซิร์ฟเวอร์เท่านั้น"))
         user = ctx.author
         try:
-            dm_message = await user.send(
-                "💳 ส่งหมายเลข EasyCard 16 หลักมาได้เลย"
-            )
-
+            await user.send(embed=kit.info(
+                "💳 เพิ่ม EasyCard",
+                "ส่งหมายเลข EasyCard (ตัวเลข 10 หรือ 16 หลัก) มาที่นี่ได้เลย\n"
+                "พิมพ์ `cancel` หรือ `ยกเลิก` เพื่อยกเลิก • หมดเวลาใน 60 วินาที",
+            ))
         except discord.Forbidden:
-            await ctx.send(
-                "ส่ง DM ไม่ได้ เปิด DM จาก server นี้ก่อน"
-            )
-            return
+            return await ctx.send(embed=kit.error(description="ส่ง DM ไม่ได้ เปิด DM จาก server นี้ก่อน"))
+        await ctx.send(embed=kit.info(description="ส่ง DM ให้แล้ว เช็คข้อความส่วนตัวได้เลย 📩"), ephemeral=True)
 
         def check(message: discord.Message):
-            return (
-                message.author.id == user.id
-                and isinstance(
-                    message.channel,
-                    discord.DMChannel,
-                )
-            )
+            return message.author.id == user.id and isinstance(message.channel, discord.DMChannel)
 
-        msg = await self.bot.wait_for("message", check=check, timeout=60.0)
-        card_number = msg.content.strip()
+        for _ in range(3):  # a couple of typos shouldn't force starting over
+            try:
+                msg = await self.bot.wait_for("message", check=check, timeout=60.0)
+            except asyncio.TimeoutError:
+                return await user.send(embed=kit.warn(description="หมดเวลา ยังไม่ได้บันทึกอะไร ลองใหม่ได้ด้วย `/addcard`"))
+            card_number = msg.content.strip()
+            if card_number.lower() in {"cancel", "ยกเลิก"}:
+                return await user.send(embed=kit.info(description="ยกเลิกแล้ว ไม่ได้บันทึกอะไร"))
+            if re.fullmatch(r"[0-9]{10}|[0-9]{16}", card_number):
+                break
+            await user.send(embed=kit.error(
+                "รูปแบบบัตรไม่ถูกต้อง", "ต้องเป็นตัวเลข 10 หรือ 16 หลัก ส่งใหม่ได้เลย หรือพิมพ์ `cancel` เพื่อยกเลิก"))
+        else:
+            return await user.send(embed=kit.warn(description="รูปแบบไม่ถูกต้องหลายครั้ง ยกเลิกให้แล้ว ลองใหม่ด้วย `/addcard`"))
 
-        regex = "^[0-9]{10}$|^[0-9]{16}$"
-
-        if not re.match(regex, card_number):
-            await user.send("รูปแบบบัตรไม่ถูกต้อง")
+        if not await kit.confirm(
+            user, user, "บันทึกบัตรนี้?", f"หมายเลขบัตรของคุณคือ `{card_number}` 💳",
+            confirm_label="บันทึก", cancel_label="ยกเลิก",
+            cancelled_text="ยกเลิกแล้ว ไม่ได้บันทึกอะไร", timeout_text="หมดเวลา ยังไม่ได้บันทึกอะไร",
+        ):
             return
-        await user.send(f"บัตรของคุณคือ `{card_number}`💳")
 
-        await self.cards.set(user.guild.id, user.id, card_number)
+        await self.cards.set(ctx.guild.id, user.id, card_number)
+        await user.send(embed=kit.success("บันทึกแล้ว", f"EasyCard `…{card_number[-4:]}` ถูกผูกกับบัญชีของคุณในเซิร์ฟเวอร์ **{ctx.guild.name}**"))
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(EasyCard(bot))

@@ -1,6 +1,7 @@
 import discord
 import validation
 import os
+from components import kit
 from discord import app_commands
 from discord.ext import commands
 from typing import Literal, Optional, Any, Dict, List
@@ -61,7 +62,7 @@ class ChannelManagement(commands.Cog):
 
     async def _check_guild_context(self, ctx: commands.Context) -> Optional[discord.Guild]:
         if ctx.guild is None:
-            await ctx.send("❌ This command can only be used in a server.")
+            await ctx.send(embed=kit.error(description="This command can only be used in a server."))
             return None
         return ctx.guild
 
@@ -102,7 +103,7 @@ class ChannelManagement(commands.Cog):
         dest_thread = self.bot.get_channel(dest_channel_id)
 
         if dest_thread is None or not isinstance(dest_thread, discord.Thread):
-            await ctx.send("❌ Destination thread not found or is not a thread.")
+            await ctx.send(embed=kit.error(description="Destination thread not found or is not a thread."))
             return
 
         try:
@@ -117,7 +118,7 @@ class ChannelManagement(commands.Cog):
                         user = None
                         
             if user is None:
-                await ctx.send("❌ Could not find or resolve the specified user.")
+                await ctx.send(embed=kit.error(description="Could not find or resolve the specified user."))
                 return
 
             await dest_thread.add_user(user)
@@ -125,7 +126,7 @@ class ChannelManagement(commands.Cog):
             # Add user to thread-nuke db
             await self.guilds.add_tnt_user(guild.id, user.id)
         except Exception as e:
-            await ctx.send(f"❌ Error adding user to thread: {e!r}")
+            await ctx.send(embed=kit.error(description=f"Error adding user to thread: {e!r}"))
 
     @validation.manage_threads()
     @commands.hybrid_command(
@@ -181,7 +182,17 @@ class ChannelManagement(commands.Cog):
             return
 
         channel = ctx.channel
-        remaining = await self.guilds.remove_channel(guild.id, channel.id)
+        config = await self._get_guild_config(guild.id)
+        listed = get_channel_entry_index(config.get("allowed_channels", []), channel.id) is not None
+        if listed:
+            last_one = len(config.get("allowed_channels", [])) == 1
+            warning = f"{channel.mention} will no longer accept bot commands."
+            if last_one:
+                warning += "\n⚠️ It is the **last** allowed channel, so commands will be allowed in **all channels** again."
+            if not await kit.confirm(ctx, ctx.author, "Remove this channel?", warning,
+                                     confirm_label="Remove", danger=True):
+                return
+        remaining = await self.guilds.remove_channel(guild.id, channel.id) if listed else None
         critical = False
         
         if remaining is not None:
@@ -195,14 +206,14 @@ class ChannelManagement(commands.Cog):
                 embed = create_embed(
                     "🔁 Bot channel restriction disabled",
                     description,
-                    discord.Color.orange()
+                    kit.WARN
                 )
             else:
                 description = f"{channel.mention} removed from allowed bot channels."
                 embed = create_embed(
                     "✅ Bot channel disabled",
                     description,
-                    discord.Color.green()
+                    kit.OK
                 )
             
             moderator_role = discord.utils.find(lambda r: r.name == 'Moderator', guild.roles)
@@ -215,7 +226,7 @@ class ChannelManagement(commands.Cog):
             embed = create_embed(
                 "⚠️ Channel not found",
                 description,
-                discord.Color.red()
+                kit.ERR
             )
             await ctx.send(embed=embed)
 
@@ -232,18 +243,26 @@ class ChannelManagement(commands.Cog):
         if guild is None:
             return
         if name is None:
-            await ctx.send("❌ Please provide a command name.")
+            await ctx.send(embed=kit.error(description="Please provide a command name."))
             return
         
         config = await self._get_guild_config(guild.id)
         
         if config.get("mode", "all") == "all":
-            await ctx.send("📢 Bot commands are already allowed in **all channels**.")
+            await ctx.send(embed=kit.info(description="Bot commands are already allowed in **all channels**."))
             return
         
         cmd = self.bot.get_command(name)
         if cmd is None:
-            await ctx.send(f"❌ Command `{name}` not found.")
+            await ctx.send(embed=kit.error(description=f"Command `{name}` not found."))
+            return
+
+        if not await kit.confirm(
+            ctx, ctx.author, "Allow in every channel?",
+            f"`{cmd.qualified_name}` will be added to **every text channel and thread** in this server, "
+            "and the channel list will be rewritten.",
+            confirm_label="Allow everywhere",
+        ):
             return
 
         existing_channels = {
@@ -265,7 +284,7 @@ class ChannelManagement(commands.Cog):
                 )
         
         await self.guilds.replace_channels(guild.id, all_channels)
-        await ctx.send(f"✅ `{name}` command is now allowed in **all channels**.")
+        await ctx.send(embed=kit.success(description=f"`{name}` command is now allowed in **all channels**."))
 
     @commands.hybrid_command(
         name="command-add",
@@ -278,7 +297,7 @@ class ChannelManagement(commands.Cog):
         if guild is None:
             return
         if name is None:
-            await ctx.send("❌ Please provide a command name.")
+            await ctx.send(embed=kit.error(description="Please provide a command name."))
             return
         
         config = await self._get_guild_config(guild.id)
@@ -288,7 +307,7 @@ class ChannelManagement(commands.Cog):
             return
         
         if config.get("mode", "all") == "all":
-            await ctx.send("📢 Bot commands are already allowed in **all channels**.")
+            await ctx.send(embed=kit.info(description="Bot commands are already allowed in **all channels**."))
             return
         
         cmd = self.bot.get_command(name)
@@ -389,7 +408,7 @@ class ChannelManagement(commands.Cog):
 
         description = f"{channel.mention} bot channel settings {'updated' if existed else 'configured'}.\n{detail}"
 
-        embed = create_embed(title, description, discord.Color.green())
+        embed = create_embed(title, description, kit.OK)
         await ctx.send(embed=embed)
 
     # --- listbotchannels command ---
@@ -407,13 +426,13 @@ class ChannelManagement(commands.Cog):
 
         config = await self._get_guild_config(guild.id)
         if config.get("mode", "all") == "all":
-            await ctx.send("📢 Bot commands are allowed in **all** channels (Default Mode).")
+            await ctx.send(embed=kit.info(description="Bot commands are allowed in **all** channels (Default Mode)."))
             return
 
         # Removed unnecessary ": List[Dict[str, Any]]" hint
         entries = config.get("allowed_channels", [])
         if not entries:
-            await ctx.send("⚠️ Whitelist mode is active, but no channels are configured. Bot may be silent.")
+            await ctx.send(embed=kit.warn(description="Whitelist mode is active, but no channels are configured. Bot may be silent."))
             return
 
         # Removed unnecessary ": List[str]" hint
@@ -443,7 +462,7 @@ class ChannelManagement(commands.Cog):
             embed=create_embed(
                 "📋 Allowed Bot Channels",
                 "\n".join(lines),
-                discord.Color.blue(),
+                kit.SAKURA,
             )
         )
 

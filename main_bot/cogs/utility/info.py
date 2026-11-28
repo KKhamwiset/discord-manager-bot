@@ -1,9 +1,55 @@
 import asyncio
 import discord
+from components import kit
 import os
 import requests
 from discord.ext import commands
 from discord import app_commands
+
+class HelpView(kit.OwnerView):
+    """/help home page with a dropdown to browse one category at a time."""
+
+    def __init__(self, owner, categories: dict[str, list[tuple[str, str]]], icons: dict[str, str], prefix: str):
+        super().__init__(owner, timeout=120)
+        self.categories = categories
+        self.icons = icons
+        self.prefix = prefix
+        select = discord.ui.Select(
+            placeholder="เลือกหมวดหมู่ / Pick a category…",
+            options=[
+                discord.SelectOption(label=name, description=f"{len(cmds)} commands", emoji=icons.get(name, "📂"), value=name)
+                for name, cmds in list(categories.items())[:25]
+            ],
+        )
+        select.callback = self._pick
+        self.add_item(select)
+        self.add_item(kit.CloseButton(label="Close", text="ปิดเมนูช่วยเหลือแล้ว", row=1))
+
+    def home_embed(self) -> discord.Embed:
+        embed = discord.Embed(
+            title="🌸 Mochi Help",
+            description=(
+                "Prefixes: **`b`** / **`t`** or mention me · slash commands work too.\n"
+                f"Pick a category below, or use `{self.prefix}help <command>` for details."
+            ),
+            color=kit.SAKURA,
+        )
+        for name, cmds in self.categories.items():
+            embed.add_field(name=f"{self.icons.get(name, '📂')} {name}", value=f"{len(cmds)} commands", inline=True)
+        embed.set_footer(text=kit.FOOTER)
+        return embed
+
+    async def _pick(self, interaction: discord.Interaction):
+        name = interaction.data["values"][0]
+        lines = [f"`{label}` — {desc}" if desc else f"`{label}`" for label, desc in self.categories[name]]
+        embed = discord.Embed(
+            title=f"{self.icons.get(name, '📂')} {name}",
+            description="\n".join(lines)[:4000] or "No commands.",
+            color=kit.SAKURA_DEEP,
+        )
+        embed.set_footer(text=f"{kit.FOOTER} · {self.prefix}help <command> for details")
+        await interaction.response.edit_message(embed=embed, view=self)
+
 
 class Info(commands.Cog):
     def __init__(self, bot):
@@ -19,12 +65,33 @@ class Info(commands.Cog):
             "WashingMachine": "🧺"
         }
 
+    def _help_categories(self) -> dict[str, list[tuple[str, str]]]:
+        """cog name -> [(command label, one-line description)], hidden commands left out."""
+        categories: dict[str, list[tuple[str, str]]] = {}
+        for cog_name, cog in self.bot.cogs.items():
+            entries, seen = [], set()
+            for c in cog.get_commands():
+                if c.hidden:
+                    continue
+                label = c.name + (f" ({', '.join(c.aliases)})" if c.aliases else "")
+                entries.append((label, (c.help or c.description or "").split("\n")[0][:90]))
+                seen.add(c.name)
+            for c in cog.get_app_commands():
+                if c.name not in seen:
+                    entries.append((f"/{c.name}", (c.description or "")[:90]))
+            if entries:
+                categories[cog_name] = entries
+        loose = [(c.name, (c.help or "").split("\n")[0][:90]) for c in self.bot.commands if c.cog is None and not c.hidden]
+        if loose:
+            categories["Uncategorized"] = loose
+        return categories
+
     @commands.command(help="Show bot/server info")
     async def info(self, ctx: commands.Context):
         embed = discord.Embed(
             title="Bot Info",
             description="Mochi Bot - Your cute Discord utility assistant",
-            color=discord.Color.blue()
+            color=kit.SAKURA
         )
         embed.set_author(name=self.bot.user.name, icon_url=self.bot.user.avatar.url)
         embed.set_thumbnail(url=self.bot.user.avatar.url)
@@ -62,61 +129,16 @@ class Info(commands.Cog):
                     f"*(Rate: 1 THB = {rate:.4f} TWD on {date} | 1 TWD = {(1/rate):.4f} THB)*"
                 )
         except Exception as e:
-            await ctx.send(f"❌ Error fetching currency data: {e}")
+            await ctx.send(embed=kit.error(description=f"Error fetching currency data: {e}"))
 
     @commands.hybrid_command(name="help", description="Show the help menu or details for a specific command")
     @app_commands.describe(command_name="The name of the command you want to check")
     async def help(self, ctx: commands.Context, command_name: str | None = None):
         if command_name is None:
-            embed = discord.Embed(
-                title="🤖 Bot Help Menu",
-                description=f"Prefixes: **`b`** or **`t`** (or mention me).\nUse `{ctx.clean_prefix}help <command>` for details.",
-                color=discord.Color.blurple(),
-            )
-            if ctx.author.avatar:
-                embed.set_author(name=ctx.author.display_name, icon_url=ctx.author.avatar.url)
-
-            for cog_name, cog in self.bot.cogs.items():
-                text_cmds = cog.get_commands()
-                slash_cmds = cog.get_app_commands()
-
-                if not text_cmds and not slash_cmds:
-                    continue
-
-                command_display_list = []
-                seen_commands = set()
-                for c in text_cmds:
-                    if not c.hidden:
-                        name_str = f"`{c.name} {'(' + ', '.join(c.aliases) + ')' if c.aliases else ''}`"
-                        command_display_list.append(name_str)
-                        seen_commands.add(c.name)
-
-                for c in slash_cmds:
-                    if c.name not in seen_commands:
-                        command_display_list.append(f"`/{c.name}`")
-                
-                if not command_display_list:
-                    continue
-
-                cog_icon = self.emoji.get(cog_name, "📂")
-                
-                embed.add_field(
-                    name=f"{cog_icon} {cog_name}", 
-                    value=", ".join(command_display_list), 
-                    inline=False
-                )
-
-            uncogged_commands = [c for c in self.bot.commands if c.cog is None and not c.hidden]
-            if uncogged_commands:
-                command_names = [f"`{c.name}`" for c in uncogged_commands]
-                embed.add_field(
-                    name="🧩 Uncategorized",
-                    value=", ".join(command_names),
-                    inline=False
-                )
-
-            embed.set_footer(text=f"Requested by {ctx.author.name}")
-            return await ctx.send(embed=embed)
+            categories = self._help_categories()
+            view = HelpView(ctx.author, categories, self.emoji, ctx.clean_prefix)
+            await kit.send_view(ctx, view, embed=view.home_embed())
+            return
 
         # --- Specific Command Help Logic ---
         
@@ -130,19 +152,19 @@ class Info(commands.Cog):
                     embed = discord.Embed(
                         title=f"❓ Help: /{command.name}",
                         description=command.description or "No description provided.",
-                        color=discord.Color.blurple(),
+                        color=kit.SAKURA,
                     )
                     embed.add_field(name="Usage", value=f"`/{command.name}`", inline=False)
                     return await ctx.send(embed=embed)
             
             # If still not found
-            return await ctx.send(f"❌ Command `{command_name}` not found.")
+            return await ctx.send(embed=kit.error(description=f"Command `{command_name}` not found."))
 
         # Text Command Help Embed
         embed = discord.Embed(
             title=f"❓ Help: {ctx.clean_prefix}{cmd.qualified_name}",
             description=cmd.help or "No description provided.",
-            color=discord.Color.blurple(),
+            color=kit.SAKURA,
         )
 
         usage = f"{ctx.clean_prefix}{cmd.qualified_name} {cmd.signature}".strip()

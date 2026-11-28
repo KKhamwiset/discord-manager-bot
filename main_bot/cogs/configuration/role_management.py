@@ -1,4 +1,5 @@
 import discord
+from components import kit
 from discord.ext import commands
 from validation import resolve_members, resolve_roles
 import random
@@ -21,7 +22,7 @@ class RoleManagement(commands.Cog):
             members,
         )
         if error:
-            await ctx.send(f"❌ {error}")
+            await ctx.send(embed=kit.error(description=f"{error}"))
             return False
         return True
     
@@ -32,14 +33,14 @@ class RoleManagement(commands.Cog):
         existing_role = discord.utils.get(guild.roles, name=role_name)
 
         if existing_role:
-            await ctx.send(f"⚠️ Role `{existing_role.name}` already exists.")
+            await ctx.send(embed=kit.warn(description=f"Role `{existing_role.name}` already exists."))
             return
 
         if color:
             try:
                 color_value = discord.Color(int(color.lstrip('#'), 16))
             except ValueError:
-                await ctx.send("❌ Invalid color format! Use a hex code like `#FF0000`.")
+                await ctx.send(embed=kit.error(description="Invalid color format! Use a hex code like `#FF0000`."))
                 return
         else:
             # random color
@@ -47,7 +48,7 @@ class RoleManagement(commands.Cog):
 
         # create role
         new_role = await guild.create_role(name=role_name, color=color_value)
-        await ctx.send(f"✅ Role `{new_role.name}` created with color `{str(new_role.color)}`.")
+        await ctx.send(embed=kit.success(description=f"Role `{new_role.name}` created with color `{str(new_role.color)}`."))
 
     
     @commands.command(name="deleterole",aliases=["dr","delrole"], help="Delete a role")
@@ -64,12 +65,19 @@ class RoleManagement(commands.Cog):
         existing_role = discord.utils.get(guild.roles, name=role_name)
 
         if not existing_role:
-            await ctx.send(f"⚠️ Role `{role_name}` does not exist.")
+            await ctx.send(embed=kit.warn(description=f"Role `{role_name}` does not exist."))
             return
         if not await self._validate_role_mutation(ctx, existing_role):
             return
+        member_count = len(existing_role.members)
+        if not await kit.confirm(
+            ctx, ctx.author, "Delete this role?",
+            f"{existing_role.mention} will be deleted for **{member_count}** member(s). This can't be undone.",
+            confirm_label="Delete", danger=True,
+        ):
+            return
         await existing_role.delete()
-        await ctx.send(f"✅ Deleted role `{role_name}`")
+        await ctx.send(embed=kit.success(description=f"Deleted role `{role_name}`"))
 
     @commands.command(name="listrole",aliases=["lr","roles"], help="List all roles in the server / List user roles")
     @validation.guild_only()
@@ -92,7 +100,7 @@ class RoleManagement(commands.Cog):
         if user is not None:
             user_roles = [role.name for role in user.roles if role.name != "@everyone"][::-1]
             if not user_roles:
-                await ctx.send(f"⚠️ `{user.display_name}` has no roles.")
+                await ctx.send(embed=kit.warn(description=f"`{user.display_name}` has no roles."))
                 return
 
             roles_text = "\n".join([f" - `{r}`" for r in user_roles])
@@ -109,7 +117,7 @@ class RoleManagement(commands.Cog):
             role_members_names = [member.display_name for member in role_members]
             
             if not role_members_names:
-                await ctx.send(f"⚠️ Role `{role.name}` has no members.")
+                await ctx.send(embed=kit.warn(description=f"Role `{role.name}` has no members."))
                 return
             
             members_text = "\n".join([f"• {m}" for m in role_members_names[:50]]) 
@@ -127,7 +135,7 @@ class RoleManagement(commands.Cog):
         roles = sorted(guild.roles, key=lambda r: r.position, reverse=True)
         role_names = [role.name for role in roles if role.name != "@everyone"]
         if not role_names:
-            await ctx.send("⚠️ No roles found in this server.")
+            await ctx.send(embed=kit.warn(description="No roles found in this server."))
             return
         
         role_list = "\n".join([f" - `{r}`" for r in role_names[:50]])
@@ -154,19 +162,19 @@ class RoleManagement(commands.Cog):
                 role_name = role_filter[0].name
             role = discord.utils.get(guild.roles, name=role_name)
         if not role:
-            await ctx.send(f"⚠️ Role `{role_name}` does not exist.")
+            await ctx.send(embed=kit.warn(description=f"Role `{role_name}` does not exist."))
             return
         if not mentioned_members:
-            await ctx.send("❌ You need to mention at least one user.")
+            await ctx.send(embed=kit.error(description="You need to mention at least one user."))
             return
         if not await self._validate_role_mutation(ctx, role, mentioned_members):
             return
         for member in mentioned_members:
             if member.roles and role in member.roles:
                 await member.remove_roles(role)
-                await ctx.send(f"✅ Role `{role.name}` removed from user `{member.display_name}`.")
+                await ctx.send(embed=kit.success(description=f"Role `{role.name}` removed from user `{member.display_name}`."))
             else:
-                await ctx.send(f"⚠️ User `{member.display_name}` does not have the role `{role.name}`.")
+                await ctx.send(embed=kit.warn(description=f"User `{member.display_name}` does not have the role `{role.name}`."))
                 await ctx.send("⏭️ Skipping to the next user.")
 
         await ctx.send(f"🎉 Done! Role `{role.name}` removed from all mentioned users.")
@@ -184,12 +192,12 @@ class RoleManagement(commands.Cog):
             role = discord.utils.get(guild.roles, name=role_name)
 
         if not role:
-            await ctx.send(f"⚠️ Role `{role_name}` does not exist.")
+            await ctx.send(embed=kit.warn(description=f"Role `{role_name}` does not exist."))
             return
         
         mentioned_members = await resolve_members(ctx, user)
         if not mentioned_members:
-            await ctx.send("❌ You need to mention at least one user.")
+            await ctx.send(embed=kit.error(description="You need to mention at least one user."))
             return
 
         if not await self._validate_role_mutation(ctx, role, mentioned_members):
@@ -197,12 +205,12 @@ class RoleManagement(commands.Cog):
 
         for member in mentioned_members:
             if member.roles and role in member.roles:
-                await ctx.send(f"⚠️ User `{member.display_name}` already has the role `{role.name}`.")
+                await ctx.send(embed=kit.warn(description=f"User `{member.display_name}` already has the role `{role.name}`."))
                 await ctx.send("⏭️ Skipping to the next user.")
                 continue
             else:
                 await member.add_roles(role)
-                await ctx.send(f"✅ Role `{role.name}` added to user `{member.display_name}`.")
+                await ctx.send(embed=kit.success(description=f"Role `{role.name}` added to user `{member.display_name}`."))
 
         await ctx.send(f"🎉 Done! Role `{role.name}` added to all mentioned users.")
 

@@ -1,4 +1,5 @@
 import discord
+from components import kit
 from discord.ext import commands
 import logging
 import os
@@ -13,12 +14,12 @@ class Maintenance(commands.Cog):
     @validation.manage_guild()
     async def pause_bot(self, ctx, instance: str = None):
         if instance is not None and instance not in ["server","dev"]:
-            await ctx.send("⚠️ Invalid instance.")
+            await ctx.send(embed=kit.warn(description="Invalid instance."))
             return
         if not instance:
             instance = self.bot.instance
         if self.bot.is_paused and (self.bot.instance == instance):
-            await ctx.send("⚠️ Bot is already paused.")
+            await ctx.send(embed=kit.warn(description="Bot is already paused."))
             return
         if (self.bot.instance == instance):
             await self.bot.change_presence(status=discord.Status.dnd, activity=discord.Game(name="Maintenance Mode"))
@@ -30,12 +31,12 @@ class Maintenance(commands.Cog):
     @validation.manage_guild()
     async def resume_bot(self, ctx, instance: str = None):
         if instance is not None and instance not in ["server","dev"]:
-            await ctx.send("⚠️ Invalid instance.")
+            await ctx.send(embed=kit.warn(description="Invalid instance."))
             return
         if not instance:
             instance = self.bot.instance
         if not self.bot.is_paused and (self.bot.instance == instance):
-            await ctx.send("⚠️ Bot is not paused.")
+            await ctx.send(embed=kit.warn(description="Bot is not paused."))
             return
         if (self.bot.instance == instance):
             self.bot.is_paused = False
@@ -54,14 +55,14 @@ class Maintenance(commands.Cog):
         This command spawns a detached subprocess to run 'hermes gateway restart' externally.
         """
         if instance is not None and instance not in ["server", "dev"]:
-            await ctx.send("⚠️ Invalid instance.")
+            await ctx.send(embed=kit.warn(description="Invalid instance."))
             return
         if not instance:
             instance = self.bot.instance
         
         # Only proceed if the instance matches
         if self.bot.instance != instance:
-            await ctx.send(f"⚠️ This bot instance is '{self.bot.instance}', not '{instance}'.")
+            await ctx.send(embed=kit.warn(description=f"This bot instance is '{self.bot.instance}', not '{instance}'."))
             return
 
         await ctx.send(f"🔄 Restarting Hermes gateway ({instance})... This may take 30-60 seconds.")
@@ -87,10 +88,10 @@ class Maintenance(commands.Cog):
             logging.info(f"Gateway restart requested by {ctx.author} for instance {instance}")
             
         except FileNotFoundError:
-            await ctx.send("❌ `hermes` command not found in PATH. Is Hermes installed?")
+            await ctx.send(embed=kit.error(description="`hermes` command not found in PATH. Is Hermes installed?"))
             logging.error("hermes command not found for restart")
         except Exception as e:
-            await ctx.send(f"❌ Failed to initiate restart: {e}")
+            await ctx.send(embed=kit.error(description=f"Failed to initiate restart: {e}"))
             logging.error(f"Restart failed: {e}")
 
 async def setup(bot):
