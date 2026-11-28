@@ -64,6 +64,7 @@ def mongo(monkeypatch):
         {"restaurant": "Pad Thai", "type": "sr"}, {"restaurant": "pad thai", "type": "sr"},
         {"restaurant": "Sushi", "type": "ssr"}, {"restaurant": "bad", "type": "zzz"},
     ]})
+    db["authorize_user"].insert_one({"guild_id": "111", "user_id": ["7", "8", "7"]})
     db["homework"].insert_one({"legacy": True})  # unmigrated collection is reported, not fatal
     return db
 
@@ -89,7 +90,7 @@ def test_full_migration_force_and_dry_run(mongo, capsys):
     assert run("--force") == 0
     assert counts() == {
         "guild_config": 2, "guild_tnt_user": 2, "guild_channel": 2, "guild_channel_command": 3,
-        "command_config": 2, "student_id": 2, "schedule_class": 4, "easycard": 2, "restaurant": 2,
+        "command_config": 2, "student_id": 2, "authorized_user": 2, "schedule_class": 4, "easycard": 2, "restaurant": 2,
     }
     out = capsys.readouterr().out
     assert "MISMATCH" not in out

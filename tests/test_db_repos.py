@@ -18,7 +18,7 @@ pytestmark = pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL not set")
 
 TABLES = (
     "guild_config, guild_tnt_user, guild_channel, guild_channel_command, command_config, "
-    "student_id, schedule_class, easycard, restaurant"
+    "student_id, authorized_user, schedule_class, easycard, restaurant"
 )
 
 

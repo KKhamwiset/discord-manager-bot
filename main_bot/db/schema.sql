@@ -36,6 +36,14 @@ CREATE TABLE IF NOT EXISTS command_config (
     updated_at   TIMESTAMPTZ
 );
 
+-- Users allowed to run privileged actions per guild (was `authorize_user`:
+-- {guild_id, user_id: [..]}). Nothing in the bot reads it yet; kept so the data survives.
+CREATE TABLE IF NOT EXISTS authorized_user (
+    guild_id BIGINT NOT NULL,
+    user_id  BIGINT NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+);
+
 -- KMUTNB student ID used for the exam-schedule lookup (was `std_id`).
 CREATE TABLE IF NOT EXISTS student_id (
     user_id BIGINT PRIMARY KEY,
