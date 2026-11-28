@@ -224,7 +224,7 @@ icacls "$sshDir\authorized_keys" /inheritance:r /grant "hermes:R" /grant "SYSTEM
   แล้ว restart Hermes gateway
 - ค่าที่ต่างกันเพราะรันคนละที่ อยู่ใน `hermes/local/`:
   - `overrides.yaml` — ค่า config เฉพาะเครื่อง (ทับบน repo config)
-  - `SOUL.env.md` — ใช้แทนบล็อก `ENVIRONMENT:BEGIN/END` ใน `SOUL.md` (บน PC ไม่ต้อง SSH/OTP)
+  - `SOUL.env.md` — ใช้แทนบล็อก `ENVIRONMENT:BEGIN/END` ใน `SOUL.md` (บน PC ไม่ต้อง SSH)
   - `prompt.env.txt` — ใช้แทนส่วน `REMOTE MACHINE (mypc)` ใน `agent.system_prompt`
 - `memories/`, `cron/`, `auth.json`, `.env` ไม่ถูก sync (เป็นข้อมูล runtime ของแต่ละเครื่อง)
 

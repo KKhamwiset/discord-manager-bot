@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client \
     ca-certificates \
     iptables \
+    xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Tailscale via official install script
