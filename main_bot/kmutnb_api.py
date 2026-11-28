@@ -151,8 +151,10 @@ class KmutnbClient:
 
 
 def current_thai_academic_year() -> int:
-    """Thai Buddhist calendar year = Gregorian year + 543."""
-    return time.localtime().tm_year + 543
+    """Thai Buddhist calendar year = Gregorian year + 543, but the academic year starts in
+    August: Jan-Jul (semesters 2 and 3) still belong to the year that began last August."""
+    now = time.localtime()
+    return now.tm_year + 543 - (1 if now.tm_mon <= 7 else 0)
 
 
 def guess_current_semester() -> str:

@@ -450,6 +450,8 @@ class AddClassView(ui.View):
 
 # --- OCR timetable import review ---
 
+OCR_SELECTS_PER_PAGE = 4
+
 class ResolvedCourse:
     """A course+section the bot is confident about (an explicit "S.N" was read and matched
     exactly one section, or the code only has one section offered this term) -- added as-is
@@ -542,7 +544,11 @@ class OcrReviewView(ui.View):
         self.not_found = not_found  # list[str] course codes with zero API matches this term
         self.message: discord.Message | None = None
 
-        for amb in ambiguous[:4]:  # stay within Discord's per-view component-row limit
+        # Discord allows 5 component rows and the buttons use one, so show 4 Selects at a
+        # time; confirm saves this batch and then re-shows the view for the next 4.
+        self.shown = ambiguous[:OCR_SELECTS_PER_PAGE]
+        self.remaining = ambiguous[OCR_SELECTS_PER_PAGE:]
+        for amb in self.shown:
             self.add_item(SectionPickSelect(amb))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -553,12 +559,14 @@ class OcrReviewView(ui.View):
 
     @ui.button(label="ยืนยันเพิ่มลงตาราง", style=discord.ButtonStyle.success, emoji="✅")
     async def confirm(self, interaction: discord.Interaction, button: ui.Button):
-        to_add = [r.course for r in self.resolved] + [a.chosen for a in self.ambiguous if a.chosen]
-        if not to_add:
-            await interaction.response.edit_message(
-                content="ไม่มีวิชาที่จะเพิ่ม (ยังไม่ได้เลือกตอนเรียนเลย)", embed=None, view=None)
-            self.stop()
-            return
+        self.stop()
+        to_add = [r.course for r in self.resolved] + [a.chosen for a in self.shown if a.chosen]
+
+        # Answer Discord right away (it allows 3s) and lock the buttons so a double click
+        # can't save twice; the DB writes below can take longer than that for a full timetable.
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(content="⏳ กำลังบันทึกลงตาราง...", view=self)
 
         total_added, total_skipped = 0, 0
         for course in to_add:
@@ -566,18 +574,33 @@ class OcrReviewView(ui.View):
             total_added += added
             total_skipped += skipped
 
-        unpicked = [a.course_code for a in self.ambiguous if not a.chosen]
-        lines = [f"✅ เพิ่มแล้ว {len(to_add)} วิชา ({total_added} คาบเรียนต่อสัปดาห์)"]
+        unpicked = [a.course_code for a in self.shown if not a.chosen]
+        lines = []
+        if to_add:
+            lines.append(f"✅ เพิ่มแล้ว {len(to_add)} วิชา ({total_added} คาบเรียนต่อสัปดาห์)")
         if total_skipped:
             lines.append(f"⏭️ ข้าม {total_skipped} คาบที่มีอยู่แล้วในตาราง")
         if unpicked:
             lines.append(f"⚠️ ยังไม่ได้เลือกตอนเรียนสำหรับ: {', '.join(unpicked)}")
         if self.not_found:
             lines.append(f"❓ หารหัสวิชานี้ไม่เจอในเทอมที่เลือก: {', '.join(self.not_found)}")
-        lines.append("ตรวจสอบได้ที่ `/myschedule` และแก้ไข/ลบได้ที่ `/editclass`, `/delclass`")
 
-        await interaction.response.edit_message(content="\n".join(lines), embed=None, view=None)
-        self.stop()
+        if self.remaining:
+            # Next batch of section picks; what was just saved is reported above it.
+            next_view = OcrReviewView(self.author, self.db_collection, [], self.remaining, [])
+            next_view.message = self.message
+            lines.append(f"🔽 เลือกตอนเรียนต่ออีก {len(self.remaining)} วิชาด้านล่าง แล้วกดยืนยันอีกครั้ง")
+            await interaction.edit_original_response(
+                content="\n".join(lines),
+                embed=build_ocr_review_embed([], self.remaining, [], unmatched_text=False),
+                view=next_view,
+            )
+            return
+
+        if not to_add:
+            lines.insert(0, "ไม่มีวิชาที่จะเพิ่ม (ยังไม่ได้เลือกตอนเรียนเลย)")
+        lines.append("ตรวจสอบได้ที่ `/myschedule` และแก้ไข/ลบได้ที่ `/editclass`, `/delclass`")
+        await interaction.edit_original_response(content="\n".join(lines), embed=None, view=None)
 
     @ui.button(label="ยกเลิก", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: ui.Button):
@@ -610,6 +633,8 @@ def build_ocr_review_embed(resolved: list, ambiguous: list, not_found: list,
         embed.add_field(name=f"✅ พร้อมเพิ่ม ({len(resolved)})", value="\n\n".join(lines)[:1024], inline=False)
     if ambiguous:
         codes = ", ".join(a.course_code for a in ambiguous)
+        if len(ambiguous) > OCR_SELECTS_PER_PAGE:
+            codes += f"\n(เลือกได้ทีละ {OCR_SELECTS_PER_PAGE} วิชา กดยืนยันแล้วจะขึ้นชุดถัดไปให้)"
         embed.add_field(name=f"🔽 ต้องเลือกตอนเรียน ({len(ambiguous)})", value=codes[:1024], inline=False)
     if not_found:
         embed.add_field(name=f"❓ หาไม่เจอในเทอมนี้ ({len(not_found)})", value=", ".join(not_found)[:1024], inline=False)
