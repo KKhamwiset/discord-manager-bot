@@ -35,6 +35,7 @@ KNOWN_COLLECTIONS = {
     "guild_config": ["guild_config", "guild_tnt_user", "guild_channel", "guild_channel_command"],
     "command_config": ["command_config"],
     "std_id": ["student_id"],
+    "authorize_user": ["authorized_user"],
     "schedules": ["schedule_class"],
     "easycard": ["easycard"],
     "restaurant_choices": ["restaurant"],
@@ -146,6 +147,24 @@ def migrate_std_id(db, cur, report: Report) -> None:
         seen.add(uid)
         cur.execute("INSERT INTO student_id (user_id, std_id) VALUES (%s, %s)", (uid, std))
         report.expected["student_id"] += 1
+
+
+def migrate_authorized_users(db, cur, report: Report) -> None:
+    for doc in db["authorize_user"].find({}):
+        guild_id = to_int(doc.get("guild_id"), "authorize_user.guild_id", report)
+        if guild_id is None:
+            continue
+        users = doc.get("user_id")
+        for raw in users if isinstance(users, list) else [users]:
+            user_id = to_int(raw, f"authorize_user guild {guild_id} user", report)
+            if user_id is None:
+                continue
+            cur.execute(
+                "INSERT INTO authorized_user (guild_id, user_id) VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING 1",
+                (guild_id, user_id),
+            )
+            if cur.fetchone():
+                report.expected["authorized_user"] += 1
 
 
 def _schedule_user_docs(db):
@@ -269,6 +288,7 @@ def main() -> int:
                 ("guild_config", migrate_guild_config),
                 ("command_config", migrate_command_config),
                 ("std_id", migrate_std_id),
+                ("authorize_user", migrate_authorized_users),
                 ("schedules", migrate_schedules),
                 ("easycard", migrate_easycard),
                 ("restaurant_choices", migrate_restaurants),
