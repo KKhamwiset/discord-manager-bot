@@ -1,4 +1,4 @@
-"""Encrypted, all-or-nothing MongoDB backups for Mochi Bot."""
+"""Encrypted, all-or-nothing PostgreSQL backups for Mochi Bot."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ except ImportError:  # Tests import the cog through the repository namespace.
 
 logger = logging.getLogger(__name__)
 UTC_PLUS_SEVEN = dt.timezone(dt.timedelta(hours=7))
-MANIFEST_FORMAT = "mochi-mongodb-backup"
+MANIFEST_FORMAT = "mochi-postgres-backup"
 MANIFEST_VERSION = 1
 _CHANNEL_ID = re.compile(r"[0-9]+", re.ASCII)
 
@@ -90,22 +90,6 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def _write_mongoexport_config(path: Path, mongo_uri: str) -> None:
-    """Write a restrictive YAML config without exposing credentials in argv."""
-
-    # A JSON string literal is valid YAML and safely quotes punctuation,
-    # whitespace, fragments, and query parameters in MongoDB URIs.
-    payload = f"uri: {json.dumps(mongo_uri, ensure_ascii=True)}\n".encode("utf-8")
-    try:
-        with path.open("xb") as config:
-            os.chmod(path, 0o600)
-            config.write(payload)
-            config.flush()
-            os.fsync(config.fileno())
-    except OSError as exc:
-        raise BackupFailure("mongoexport-config-failed") from exc
 
 
 def _safe_collection_names(names: Iterable[Any]) -> list[str]:
@@ -276,50 +260,29 @@ class Backup(commands.Cog):
     async def _export_collection(
         self,
         *,
+        con: Any,
         collection_name: str,
         ordinal: int,
         directory: Path,
-        mongoexport_config: Path,
-        database_name: str,
     ) -> CollectionExport:
+        """Dump one table as a JSON array of row objects. `con` is a single connection inside a
+        REPEATABLE READ transaction, so every table in the backup is from the same snapshot."""
         archive_name = f"collections/collection_{ordinal:06d}.json"
         output_path = directory / f"collection_{ordinal:06d}.json"
+        quoted = '"' + collection_name.replace('"', '""') + '"'
         try:
-            source_count = await self.bot.db[collection_name].count_documents({})
+            source_count = await con.fetchval(f"SELECT count(*) FROM {quoted}")
         except Exception as exc:
             raise BackupFailure("source-count-failed") from exc
         if not isinstance(source_count, int) or isinstance(source_count, bool) or source_count < 0:
             raise BackupFailure("invalid-source-count")
         try:
-            process = await asyncio.create_subprocess_exec(
-                "mongoexport",
-                "--config",
-                str(mongoexport_config),
-                "--db",
-                database_name,
-                "--collection",
-                collection_name,
-                "--out",
-                str(output_path),
-                "--jsonArray",
-                "--pretty",
-                "--jsonFormat=canonical",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            payload = await con.fetchval(
+                f"SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb)::text FROM {quoted} t"
             )
-        except FileNotFoundError as exc:
-            raise BackupFailure("mongoexport-unavailable") from exc
-        except OSError as exc:
-            raise BackupFailure("mongoexport-start-failed") from exc
-        try:
-            await process.communicate()
-        except BaseException:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
-            raise
-        if process.returncode != 0:
-            raise BackupFailure("mongoexport-failed")
+            await asyncio.to_thread(output_path.write_text, payload, encoding="utf-8")
+        except Exception as exc:
+            raise BackupFailure("table-export-failed") from exc
         exported_count, byte_count, digest = await asyncio.to_thread(
             _normalize_and_validate_export,
             output_path,
@@ -345,12 +308,9 @@ class Backup(commands.Cog):
             raise BackupFailure("encryption-key-invalid") from exc
 
         channel = await self._resolve_channel()
-        mongo_uri = os.getenv("MONGO_URI")
-        if not mongo_uri:
+        pool = getattr(self.bot.db, "pool", None)
+        if pool is None:
             raise BackupFailure("database-connection-unavailable")
-        database_name = getattr(self.bot.db, "name", None)
-        if not isinstance(database_name, str) or not database_name:
-            raise BackupFailure("database-name-unavailable")
 
         backup_id = str(uuid.uuid4())
         created_at = _utc_timestamp()
@@ -358,26 +318,30 @@ class Backup(commands.Cog):
         with tempfile.TemporaryDirectory(prefix="mochi-backup-") as temporary:
             temporary_path = Path(temporary)
             os.chmod(temporary_path, 0o700)
-            mongoexport_config = temporary_path / "mongoexport-config.yaml"
-            _write_mongoexport_config(mongoexport_config, mongo_uri)
+            exports: list[CollectionExport] = []
             try:
-                collection_names = _safe_collection_names(await self.bot.db.list_collection_names())
+                async with pool.acquire() as con, con.transaction(isolation="repeatable_read", readonly=True):
+                    database_name = await con.fetchval("SELECT current_database()")
+                    if not isinstance(database_name, str) or not database_name:
+                        raise BackupFailure("database-name-unavailable")
+                    rows = await con.fetch(
+                        "SELECT table_name FROM information_schema.tables "
+                        "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+                    )
+                    collection_names = _safe_collection_names(r["table_name"] for r in rows)
+                    for ordinal, collection_name in enumerate(collection_names, start=1):
+                        exports.append(
+                            await self._export_collection(
+                                con=con,
+                                collection_name=collection_name,
+                                ordinal=ordinal,
+                                directory=temporary_path,
+                            )
+                        )
             except BackupFailure:
                 raise
             except Exception as exc:
                 raise BackupFailure("collection-list-failed") from exc
-
-            exports: list[CollectionExport] = []
-            for ordinal, collection_name in enumerate(collection_names, start=1):
-                exports.append(
-                    await self._export_collection(
-                        collection_name=collection_name,
-                        ordinal=ordinal,
-                        directory=temporary_path,
-                        mongoexport_config=mongoexport_config,
-                        database_name=database_name,
-                    )
-                )
 
             zip_path = temporary_path / "backup.zip"
             await asyncio.to_thread(

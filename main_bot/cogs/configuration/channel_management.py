@@ -54,15 +54,10 @@ class ChannelManagement(commands.Cog):
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        try:
-            self.collection = bot.db["guild_config"]
-            print("✅ ChannelManagement Cog connection, OK.")
-        except Exception as e:
-            print(f"❌ ChannelManagement Cog connection failed: {e!r}")
+        self.guilds = bot.db.guilds
 
     async def _get_guild_config(self, guild_id: int) -> Dict[str, Any]:
-        doc = await self.collection.find_one({"_id": str(guild_id)})
-        return doc if doc is not None else {}
+        return await self.guilds.get(guild_id)
 
     async def _check_guild_context(self, ctx: commands.Context) -> Optional[discord.Guild]:
         if ctx.guild is None:
@@ -128,11 +123,7 @@ class ChannelManagement(commands.Cog):
             await dest_thread.add_user(user)
 
             # Add user to thread-nuke db
-            await self.collection.update_one(
-                {"_id": str(guild.id)},
-                {"$addToSet": {"tnt_allowed_users": str(user.id)}},
-                upsert=True,
-            )
+            await self.guilds.add_tnt_user(guild.id, user.id)
         except Exception as e:
             await ctx.send(f"❌ Error adding user to thread: {e!r}")
 
@@ -190,28 +181,12 @@ class ChannelManagement(commands.Cog):
             return
 
         channel = ctx.channel
-        config = await self._get_guild_config(guild.id)
-        # Removed unnecessary ": List[Dict[str, Any]]" hint
-        allowed_channels = config.get("allowed_channels", [])
-        
-        idx = get_channel_entry_index(allowed_channels, channel.id)
+        remaining = await self.guilds.remove_channel(guild.id, channel.id)
         critical = False
         
-        if idx is not None:
-            allowed_channels.pop(idx)
-
-            if not allowed_channels:
+        if remaining is not None:
+            if remaining == 0:
                 critical = True
-                update_fields = {
-                    "mode": "all",
-                    "allowed_channels": [],
-                }
-                
-                await self.collection.update_one(
-                    {"_id": str(guild.id)},
-                    {"$set": update_fields},
-                    upsert=True,
-                )
                 
                 description = (
                     f"{channel.mention} removed from bot channels.\n"
@@ -223,12 +198,6 @@ class ChannelManagement(commands.Cog):
                     discord.Color.orange()
                 )
             else:
-                await self.collection.update_one(
-                    {"_id": str(guild.id)},
-                    {"$set": {"allowed_channels": allowed_channels}},
-                    upsert=True,
-                )
-                
                 description = f"{channel.mention} removed from allowed bot channels."
                 embed = create_embed(
                     "✅ Bot channel disabled",
@@ -295,11 +264,7 @@ class ChannelManagement(commands.Cog):
                     build_channel_entry(thread_id, existing_channels.get(thread_id), cmd.qualified_name)
                 )
         
-        await self.collection.update_one(
-            {"_id": str(guild.id)},
-            {"$set": {"allowed_channels": all_channels}},
-            upsert=True
-        )
+        await self.guilds.replace_channels(guild.id, all_channels)
         await ctx.send(f"✅ `{name}` command is now allowed in **all channels**.")
 
     @commands.hybrid_command(
@@ -340,30 +305,15 @@ class ChannelManagement(commands.Cog):
             -1,
         )
         if idx == -1:
-
-            await self.collection.update_one(
-                {"_id": str(guild.id)},
-                {"$addToSet": 
-                {"allowed_channels": 
-                        {"channel_id": str(ctx.channel.id), 
-                        "cmd_mode": "only", 
-                        "allowed_commands": [name]}
-                }}, upsert=True
-            )
+            await self.guilds.add_channel_command(guild.id, ctx.channel.id, name)
             await ctx.send(f"Command `{name}` added to allowed commands in this channel.")
         else:
-            query = f"allowed_channels.{idx}.allowed_commands"
             old_commands = config.get("allowed_channels", [])[idx].get("allowed_commands", [])
 
             if name in old_commands:
                 await ctx.send("Command already allowed in this channel.")
                 return
-            query = f"allowed_channels.{idx}.allowed_commands"
-            await self.collection.update_one(
-                {"_id": str(guild.id)},
-                {"$addToSet": {query: name}},
-                upsert=True
-            )
+            await self.guilds.add_channel_command(guild.id, ctx.channel.id, name)
             await ctx.send(f"Command `{name}` added to allowed commands in this channel.")
         
 
@@ -417,36 +367,10 @@ class ChannelManagement(commands.Cog):
             await ctx.send(error_msg)
             return
 
-        config = await self._get_guild_config(guild.id)
-        allowed_channels = config.get("allowed_channels", [])
-
-        idx = get_channel_entry_index(allowed_channels, str(channel.id))
-        
-        new_entry = {
-            "channel_id": str(channel.id),
-            "cmd_mode": cmd_mode,
-            "allowed_commands": names if cmd_mode != "all" else []
-        }
-        
-        if idx is not None:
-            allowed_channels[idx] = new_entry
-            update_data = {"$set": {f"allowed_channels.{idx}": new_entry}}
-            title = "✅ Channel updated"
-        else:
-            allowed_channels.append(new_entry)
-            update_data = {
-                "$set": {
-                    "mode": "whitelist",
-                    "allowed_channels": allowed_channels,
-                }
-            }
-            title = "✅ Channel enabled"
-
-        await self.collection.update_one(
-            {"_id": str(guild.id)},
-            update_data,
-            upsert=True,
+        existed = await self.guilds.set_channel(
+            guild.id, channel.id, cmd_mode, names if cmd_mode != "all" else []
         )
+        title = "✅ Channel updated" if existed else "✅ Channel enabled"
         
         if cmd_mode == "all":
             detail = "Mode: **all** (All commands allowed)"
@@ -463,7 +387,7 @@ class ChannelManagement(commands.Cog):
                 + (f" | Aliases: `{', '.join(aliases)}`" if aliases else "")
             )
 
-        description = f"{channel.mention} bot channel settings {'updated' if idx is not None else 'configured'}.\n{detail}"
+        description = f"{channel.mention} bot channel settings {'updated' if existed else 'configured'}.\n{detail}"
 
         embed = create_embed(title, description, discord.Color.green())
         await ctx.send(embed=embed)

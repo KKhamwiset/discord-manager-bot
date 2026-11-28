@@ -47,15 +47,15 @@ Prefix commands accept `b`, `B`, `t`, `T`, or a bot mention. “Hybrid” means 
 
 | Command and aliases | Surface | Intended caller/context | Status and evidence |
 | --- | --- | --- | --- |
-| `addstdid` | Slash | Self-service, DM/server | Incomplete. Writes one `std_id` document keyed by numeric `user_id`; response is ephemeral. No format validation or field encryption is present. |
+| `addstdid` | Slash | Self-service, DM/server | Writes one `student_id` row keyed by numeric `user_id`; response is ephemeral. No format validation or field encryption is present. |
 | `edit_stdid` | Slash | Self-service, DM/server | Incomplete for the same schema and data-protection reasons as `addstdid`. Naming is inconsistent with `addstdid`. |
-| `examschedule` (`ex`, `exam`) | Prefix | Normal server user | Incomplete. Reads a guild aggregate document and calls the configured academic endpoint; it cannot consume the documents written by `addstdid`/`edit_stdid`. |
-| `addclass` (`asch`, `ac`) | Prefix | Normal server user | Context-limited interactive write to the caller's schedule. Requires MongoDB and component interactions. |
+| `examschedule` (`ex`, `exam`) | Prefix | Normal server user | Looks up the caller's (or the named member's) `student_id` row and calls the configured academic endpoint. The PostgreSQL migration unified the previously divergent read/write schemas. |
+| `addclass` (`asch`, `ac`) | Prefix | Normal server user | Context-limited interactive write to the caller's schedule. Requires PostgreSQL and component interactions. |
 | `editclass` (`ec`, `esch`) | Prefix | Normal server user | Context-limited interactive edit; assumes guild context and existing schedule data. |
 | `myschedule` (`msch`, `mc`) | Prefix | Normal server user | Context-limited read of self or a resolved member; assumes guild context. |
 | `delclass` (`delsch`, `dc`) | Prefix | Normal server user | Context-limited interactive delete; only the first 25 generated options can be selected. |
 
-Academic schema defect: the write path stores `{user_id, std_id}` as an individual document in `std_id`, while `examschedule` looks up `{guild_id}` and scans a `member_id` array containing `{user_id, std_id}`. These are different schemas, so a successful student-ID write does not make the exam read path work. Repair requires one canonical schema and a migration/read-compatibility plan; it does not justify deleting legacy records.
+Academic schema defect (resolved by the PostgreSQL migration: one `student_id(user_id, std_id)` table, and the import script reads both legacy shapes): the write path stores `{user_id, std_id}` as an individual document in `std_id`, while `examschedule` looks up `{guild_id}` and scans a `member_id` array containing `{user_id, std_id}`. These are different schemas, so a successful student-ID write does not make the exam read path work. Repair requires one canonical schema and a migration/read-compatibility plan; it does not justify deleting legacy records.
 
 ### Restaurants
 

@@ -14,12 +14,7 @@ def list_channels():
     "Get channel that are available for configuration"
     db = current_app.db
     channel = []
-    guild_id = os.getenv('GUILD_ID')
-    doc = db.guild_config.find_one({"_id": guild_id})
-    if not doc:
-        return jsonify({"channels": []}), 200
-        
-    allowed_channels = doc.get("allowed_channels", [])
+    allowed_channels = db.list_allowed_channels(int(os.getenv('GUILD_ID')))
     for channel_cfg in allowed_channels:
         c_id = channel_cfg.get('channel_id')
         mode = channel_cfg.get('cmd_mode')
@@ -57,20 +52,18 @@ def update_channel_commands(channel_id):
         return jsonify({'error': 'Invalid action'}), 400
         
     db = current_app.db
-    guild_id = os.getenv('GUILD_ID')
-    
-    update_query = {}
+    guild_id = int(os.getenv('GUILD_ID'))
+    try:
+        channel_id = int(channel_id)
+    except ValueError:
+        return jsonify({'error': 'Invalid channel id'}), 400
+
     if action == 'add':
-        update_query = {'$addToSet': {'allowed_channels.$.allowed_commands': command}}
+        changed = db.add_channel_command(guild_id, channel_id, command)
     else:
-        update_query = {'$pull': {'allowed_channels.$.allowed_commands': command}}
-        
-    result = db.guild_config.update_one(
-        {'_id': guild_id, 'allowed_channels.channel_id': channel_id},
-        update_query
-    )
-    
-    if result.modified_count == 0:
+        changed = db.remove_channel_command(guild_id, channel_id, command)
+
+    if not changed:
         return jsonify({'error': 'Channel not found or no changes made'}), 404
         
     return jsonify({'success': True, 'action': action, 'command': command}), 200

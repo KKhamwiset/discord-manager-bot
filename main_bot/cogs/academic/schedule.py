@@ -4,30 +4,45 @@ import discord
 import validation
 from discord.ext import commands
 from components.pagination_view import PaginationView, ExamEmbedStrategy, ClassEmbedStrategy
-from components.schedule_components import * 
-from validation import resolve_members 
-import re, datetime , os
+from components.schedule_components import *
+from validation import resolve_members
+import re, datetime , os, asyncio
 import requests
 from bs4 import BeautifulSoup
+
+from ocr import ThaiOCREngine
+from ocr.code_extractor import extract_candidates
+from kmutnb_api import KmutnbClient, current_thai_academic_year, guess_current_semester
 # --------------------------------------------------
 #Cog Logic
 # --------------------------------------------------
 class Schedule(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        try:
-            if self.db is not None:
-                print("✅ Schedule Cog connection, OK.")
-        except Exception as e:
-            print(f"❌ Schedule Cog connection failed: {e}")
+        self._ocr_engine = None
+        self._ocr_lock = asyncio.Lock()
+        self._kmutnb = KmutnbClient()
+
+    async def cog_unload(self):
+        await self._kmutnb.close()
+
+    async def _get_ocr_engine(self) -> ThaiOCREngine:
+        # Loading the ONNX sessions is blocking CPU/file work and only needs to happen once;
+        # run it off the event loop and cache it on first use of /addclassimage.
+        if self._ocr_engine is None:
+            async with self._ocr_lock:
+                if self._ocr_engine is None:
+                    loop = asyncio.get_running_loop()
+                    self._ocr_engine = await loop.run_in_executor(None, ThaiOCREngine)
+        return self._ocr_engine
 
     @property
     def db(self):
-        return self.bot.db["schedules"]
-    
+        return self.bot.db.schedules
+
     @property
-    def examdb(self):   
-        return self.bot.db["std_id"]
+    def examdb(self):
+        return self.bot.db.students
 
     @discord.app_commands.command(
     name="addstdid",
@@ -50,18 +65,13 @@ class Schedule(commands.Cog):
             )
         user = interaction.user
         user_id = user.id
-        doc = await self.examdb.find_one({"user_id": user_id})
-        if doc and doc.get("std_id") is not None:
+        if await self.examdb.get(user_id) is not None:
             return await interaction.response.send_message(
                 f"รหัสนักศึกษาของ `{user.display_name}` ถูกเพิ่มไว้แล้ว",
                 ephemeral=True
             )
         
-        await self.examdb.update_one(
-            {"user_id": user_id},
-            {"$set": {"std_id": std_id}},
-            upsert=True
-        )
+        await self.examdb.set(user_id, std_id)
         await interaction.response.send_message(
             f"✅ เพิ่มรหัสนักศึกษา `{std_id}` เรียบร้อยแล้ว",
             ephemeral=True
@@ -87,18 +97,13 @@ class Schedule(commands.Cog):
             )
         user = interaction.user
         user_id = user.id
-        doc = await self.examdb.find_one({"user_id": user_id})
-        if not doc or doc.get("std_id") is None:
+        if await self.examdb.get(user_id) is None:
             return await interaction.response.send_message(
                 f"❌ รหัสนักศึกษาของ `{user.display_name}` ยังไม่มีในระบบ กรุณาใช้คำสั่ง `/addstdid` ก่อน",
                 ephemeral=True
             )
         
-        await self.examdb.update_one(
-            {"user_id": user_id},
-            {"$set": {"std_id": std_id}},
-            upsert=True
-        )
+        await self.examdb.set(user_id, std_id)
         await interaction.response.send_message(
             f"✅ แก้ไขรหัสนักศึกษาเป็น `{std_id}` เรียบร้อยแล้ว",
             ephemeral=True
@@ -118,18 +123,9 @@ class Schedule(commands.Cog):
                 resolved = await resolve_members(ctx, user_handler)
                 if resolved: user = resolved[0]
 
-        main_cursor = await self.examdb.find_one({
-            "guild_id": str(ctx.guild.id)
-        })
+        std_id = await self.examdb.get(user.id)
 
-        if main_cursor is None: 
-            return await ctx.send("DB Error")
-        
-        doc = next((
-            (item for item in main_cursor.get("member_id", []) if item["user_id"] == user.id)
-        ), None)
-
-        if not doc:
+        if not std_id:
             return await ctx.send(f"🤔 {user.display_name} ยังไม่มีตารางสอบนะ!")
 
         # Scrape Data
@@ -139,7 +135,7 @@ class Schedule(commands.Cog):
             if url == "":
                 return await msg.edit(content="API Endpoint not found")
 
-            params = {"IDcard": doc.get("std_id", "")}
+            params = {"IDcard": std_id}
             
             r = await self.bot.loop.run_in_executor(None, lambda: requests.get(url, params=params, timeout=5))
             r.encoding = "utf-8"
@@ -258,5 +254,94 @@ class Schedule(commands.Cog):
 
         await ctx.send("เลือกรายวิชาที่ต้องการจะลบ 👇", view=view)
 
-async def setup(bot): 
+    @commands.hybrid_command(
+        name="addclassimage",
+        aliases=["aci", "ocrclass"],
+        help="อ่านรหัสวิชาจากภาพ (ตารางเรียน/ผลค้นหา) แล้วเพิ่มเข้าตารางให้ หลังให้คุณยืนยัน",
+    )
+    @validation.guild_only()
+    @discord.app_commands.describe(
+        image="ภาพหน้าจอตารางเรียนหรือผลค้นหาวิชา (เช่นจาก kmutnb-planner)",
+        year="ปีการศึกษา พ.ศ. เช่น 2569 (ค่าเริ่มต้น: ปีปัจจุบัน)",
+        semester="ภาคการศึกษา 1, 2 หรือ 3 (ค่าเริ่มต้น: เดาจากวันนี้ ตรวจสอบให้ตรงกับภาพ)",
+    )
+    async def add_class_image(
+        self,
+        ctx: commands.Context,
+        image: discord.Attachment,
+        year: str = None,
+        semester: str = None,
+    ):
+        if self.db is None:
+            return await ctx.send("❌ DB Error")
+        if not (image.content_type or "").startswith("image/"):
+            return await ctx.send("❌ กรุณาแนบไฟล์ภาพ (PNG/JPG) มาด้วย", ephemeral=True)
+
+        await ctx.defer()
+        year = year or str(current_thai_academic_year())
+        semester = semester or guess_current_semester()
+
+        image_bytes = await image.read()
+        try:
+            engine = await self._get_ocr_engine()
+            loop = asyncio.get_running_loop()
+            lines = await loop.run_in_executor(None, engine.read_bytes, image_bytes)
+        except Exception as e:
+            return await ctx.send(f"⚠️ อ่านภาพไม่สำเร็จ: {e}")
+
+        candidates = extract_candidates(lines)
+        if not candidates:
+            return await ctx.send(
+                "🤔 ไม่พบรหัสวิชา (เลข 9 หลัก) ในภาพนี้ ลองส่งภาพที่ชัดกว่านี้ หรือใช้ `/addclass` กรอกเอง"
+            )
+
+        resolved, ambiguous, not_found, api_unreachable = [], [], [], []
+        for cand in candidates:
+            try:
+                classes = await self._kmutnb.fetch_courses_by_code(year, semester, cand.course_code)
+            except Exception:
+                # Don't abort the whole command over one failed lookup -- fall back to manual
+                # entry (OCR still pre-fills the subject field) for this course and keep going,
+                # in case it's just this one request rather than the API being unreachable.
+                api_unreachable.append(cand)
+                continue
+            if not classes:
+                not_found.append(cand.course_code)
+                continue
+
+            match = None
+            if cand.section:
+                match = next(
+                    (c for c in classes if c.sectioncode.lstrip("0") == cand.section.lstrip("0")),
+                    None,
+                )
+            if match:
+                resolved.append(ResolvedCourse(match, cand.source_text))
+            elif len(classes) == 1:
+                resolved.append(ResolvedCourse(classes[0], cand.source_text))
+            else:
+                ambiguous.append(AmbiguousCourse(cand.course_code, classes, cand.source_text))
+
+        if resolved or ambiguous:
+            embed = build_ocr_review_embed(resolved, ambiguous, not_found, unmatched_text=False)
+            view = OcrReviewView(ctx.author, self.db, resolved, ambiguous, not_found)
+            view.message = await ctx.send(embed=embed, view=view)
+        elif not_found and not api_unreachable:
+            return await ctx.send(
+                f"🤔 เจอรหัสวิชาในภาพ แต่หาในเทอม {year}/{semester} ไม่เจอเลย: {', '.join(not_found)}\n"
+                "ลองระบุ `year`/`semester` ให้ตรงกับภาพ"
+            )
+
+        if api_unreachable:
+            codes = ", ".join(c.course_code for c in api_unreachable)
+            content = (
+                f"⚠️ เชื่อมต่อฐานข้อมูลวิชา (reg.kmutnb.ac.th) ไม่สำเร็จสำหรับ: {codes}\n"
+                "อ่านรหัสวิชาได้แล้ว แต่ต้องกรอกวัน/เวลา/ห้องเองด้านล่าง (เลือกวันเรียนของแต่ละวิชา แล้วกรอกฟอร์มที่เปิดขึ้น):"
+            )
+            # A view holds at most 5 Selects, so send one message per 5 courses.
+            for i in range(0, len(api_unreachable), 5):
+                fallback_view = OcrFallbackView(ctx.author, self.db, api_unreachable[i:i + 5])
+                await ctx.send(content if i == 0 else "⬇️ ต่อ:", view=fallback_view)
+
+async def setup(bot):
     await bot.add_cog(Schedule(bot))

@@ -137,7 +137,7 @@ def _validate_backup_zip(path: Path) -> None:
                 manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError, KeyError) as exc:
                 raise BackupCryptoError("decrypted ZIP manifest is invalid") from exc
-            if not isinstance(manifest, dict) or manifest.get("format") != "mochi-mongodb-backup":
+            if not isinstance(manifest, dict) or manifest.get("format") not in {"mochi-mongodb-backup", "mochi-postgres-backup"}:
                 raise BackupCryptoError("decrypted ZIP manifest is invalid")
     except zipfile.BadZipFile as exc:
         raise BackupCryptoError("authenticated payload is not a valid ZIP") from exc

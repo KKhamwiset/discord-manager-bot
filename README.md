@@ -3,14 +3,14 @@
 Mochi Bot is a Discord server-management and academic utility bot with a Flask API and a Next.js dashboard. The repository contains three services:
 
 - `main_bot/`: `discord.py` bot and its internal status API
-- `api/`: dashboard API, Discord OAuth, and MongoDB-backed configuration
+- `api/`: dashboard API, Discord OAuth, and PostgreSQL-backed configuration
 - `dashboard/`: Next.js control panel
 
 The current command and permission inventory is in [docs/FEATURE_AUDIT.md](docs/FEATURE_AUDIT.md). The removed homework feature must not be reintroduced; any legacy collection is preserved until a separate retention decision is made.
 
 ## Setup
 
-Requirements are Python 3.10+, Node.js 20+, MongoDB, and a Discord application. Docker is optional but is the simplest way to run the complete stack.
+Requirements are Python 3.10+, Node.js 20+, PostgreSQL 14+, and a Discord application. Docker is optional but is the simplest way to run the complete stack.
 
 1. Create local configuration:
 
@@ -18,7 +18,7 @@ Requirements are Python 3.10+, Node.js 20+, MongoDB, and a Discord application. 
    Copy-Item .env.example .env
    ```
 
-2. Fill the blank values in `.env`. At minimum, the bot needs `DISCORD_TOKEN`, `MONGO_URI`, `MONGO_DB`, and `GUILD_ID`. OAuth additionally needs `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `OAUTH_REDIRECT_URI`, and a strong, unique `JWT_SECRET`.
+2. Fill the blank values in `.env`. At minimum, the bot needs `DISCORD_TOKEN`, `DATABASE_URL` (e.g. `postgresql://user:pass@host:5432/dbname`), and `GUILD_ID`. The API needs the same `DATABASE_URL`. OAuth additionally needs `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `OAUTH_REDIRECT_URI`, and a strong, unique `JWT_SECRET`.
 
    The API fails to start when `JWT_SECRET` is missing or blank. Changing it invalidates existing dashboard sessions.
 
@@ -60,15 +60,31 @@ docker compose -f docker-compose.prod.yml up -d
 
 Before enabling scheduled backups in production, complete and test the encrypted-backup rollout below. The production file defaults `BACKUP_ENABLED` to `false`, so the bot can be deployed safely while manual recovery testing is completed.
 
-## Database-name migration
+## Database: PostgreSQL
 
-`MONGO_DB` is the canonical database-name setting used by the bot and API. `MAIN_DB` is deprecated.
+The bot owns the schema ([main_bot/db/schema.sql](main_bot/db/schema.sql)) and applies it idempotently on every start, so a fresh database needs no manual setup. Start the bot once before using the dashboard so the tables exist. The API only reads/writes the tables the dashboard needs.
 
-1. Set `MONGO_DB` to the exact database name previously supplied through `MAIN_DB`.
-2. Start the bot with backups disabled and verify commands and dashboard reads against the expected data.
-3. Remove `MAIN_DB` from the deployment after every service has moved to `MONGO_DB`.
+### Migrating from MongoDB
 
-This migration changes configuration only. It must not rename, copy, or delete MongoDB collections.
+`scripts/migrate_mongo_to_postgres.py` is a one-time, read-only-on-Mongo import. It writes everything in a single transaction, refuses to touch non-empty tables (unless `--force`), and finishes with a source-vs-target row-count check.
+
+```powershell
+pip install pymongo "psycopg[binary]"
+
+# 1. Rehearse: full import, report, then roll back.
+python scripts/migrate_mongo_to_postgres.py --mongo-uri "<MONGO_URI>" --mongo-db <MONGO_DB> --database-url "<DATABASE_URL>" --dry-run
+
+# 2. Stop the bot and API (so nothing writes to Mongo mid-copy), then run for real.
+python scripts/migrate_mongo_to_postgres.py --mongo-uri "<MONGO_URI>" --mongo-db <MONGO_DB> --database-url "<DATABASE_URL>"
+```
+
+Collections without a Postgres equivalent (for example the legacy homework data) are listed but not copied. Keep the Mongo database until you have verified the bot and dashboard; rolling back is just redeploying the previous version with `MONGO_URI`.
+
+### Railway
+
+1. Add a PostgreSQL service to the project.
+2. On the bot and API services set `DATABASE_URL` to the reference `${{Postgres.DATABASE_URL}}` (private network). For the one-time import from your own machine use the database's public URL instead.
+3. Remove `MONGO_URI`, `MONGO_DB` and `MAIN_DB` once the migration is verified.
 
 ## Encrypted backups
 
@@ -98,7 +114,7 @@ $ExpectedSha256 = "<trusted-Discord-ciphertext-SHA-256>"
 python -m main_bot.tools.backup_crypto decrypt $Envelope --private-key $PrivateKey --expected-sha256 $ExpectedSha256 --output $OutputZip
 ```
 
-Deploy the contents of `$PublicKey` as `BACKUP_ENCRYPTION_PUBLIC_KEY`, set `BACKUP_CHANNEL_ID`, and keep `MONGO_DB` canonical. The backup artifact uses the `.mbak` extension. There is no plaintext fallback: a missing/invalid key, failed export, failed encryption, or failed delivery must produce a failed backup rather than an unencrypted upload. Temporary plaintext exports and the protected `mongoexport` URI config must be cleaned up on both success and failure.
+Deploy the contents of `$PublicKey` as `BACKUP_ENCRYPTION_PUBLIC_KEY`, set `BACKUP_CHANNEL_ID`, The backup artifact uses the `.mbak` extension. There is no plaintext fallback: a missing/invalid key, failed export, failed encryption, or failed delivery must produce a failed backup rather than an unencrypted upload. Temporary plaintext exports must be cleaned up on both success and failure. Backups are a JSON dump of every table taken from one consistent snapshot (no external tools needed); older `mochi-mongodb-backup` archives remain decryptable with the same recovery CLI.
 
 Use this staged rollout:
 

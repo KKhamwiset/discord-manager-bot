@@ -310,8 +310,7 @@ class SessionManage:
 class EasyCard(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self.db = bot.db
-        self.collection = self.db["easycard"]
+        self.cards = bot.db.easycards
 
     @commands.hybrid_command(
         name="easycard",
@@ -333,18 +332,9 @@ class EasyCard(commands.Cog):
 
             user = ctx.author
 
-            find_user_card = await self.collection.find_one({
-                "guild_id": str(ctx.guild.id),
-                "easycards": {
-                    "$elemMatch": {
-                        "user_id": str(user.id)
-                    }
-                }
-            })
+            card_number = await self.cards.get(ctx.guild.id, user.id)
 
-            print(find_user_card)
-
-            if not find_user_card:
+            if not card_number:
                 embed = discord.Embed(
                     title="❌ ไม่พบข้อมูล EasyCard ของคุณ",
                     description="กรุณาเพิ่มข้อมูล EasyCard ของคุณก่อน",
@@ -356,27 +346,6 @@ class EasyCard(commands.Cog):
                     embed=embed
                 )
                 return
-
-            user_info = next(
-                (
-                    card
-                    for card in find_user_card.get("easycards", [])
-                    if card.get("user_id") == str(user.id)
-                ),
-                None
-            )
-
-            if not user_info:
-                raise ValueError(
-                    "EasyCard entry not found for this user"
-                )
-
-            card_number = user_info.get("card_number")
-
-            if not card_number:
-                raise ValueError(
-                    "Card number is missing"
-                )
 
             session.set_card(card_number)
 
@@ -433,39 +402,7 @@ class EasyCard(commands.Cog):
             return
         await user.send(f"บัตรของคุณคือ `{card_number}`💳")
 
-        user_guild = str(user.guild.id)
-        existing = await self.collection.find_one({
-            "guild_id": user_guild,
-            "easycards.user_id": str(user.id),
-        })
-
-        if existing:
-            await self.collection.update_one(
-                {
-                    "guild_id": user_guild,
-                    "easycards.user_id": str(user.id),
-                },
-                {
-                    "$set": {
-                        "easycards.$.card_number": card_number
-                    }
-                }
-            )
-        else:
-            await self.collection.update_one(
-                {
-                    "guild_id": user_guild
-                },
-                {
-                    "$push": {
-                        "easycards": {
-                            "user_id": str(user.id),
-                            "card_number": card_number
-                        }
-                    }
-                },
-                upsert=True
-            )
+        await self.cards.set(user.guild.id, user.id, card_number)
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(EasyCard(bot))

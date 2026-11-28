@@ -1,5 +1,4 @@
 import os
-from datetime import datetime, timezone
 import requests
 from flask import Blueprint, jsonify, request, current_app
 from routes.auth import permission_required, token_required
@@ -50,10 +49,7 @@ def list_commands():
     # Fetch all stored configs from database
     db_configs = {}
     try:
-        for doc in db.command_config.find({}):
-            name = doc.get('command_name')
-            if name:
-                db_configs[name] = doc.get('enabled', True)
+        db_configs = db.command_states()
     except Exception as e:
         current_app.logger.error(f"Failed to fetch command_config from DB: {e}")
 
@@ -101,17 +97,7 @@ def update_command(command_name):
     db = current_app.db
     user_id = getattr(request, 'user', {}).get('user_id', 'unknown')
 
-    db.command_config.update_one(
-        {'command_name': command_name},
-        {
-            '$set': {
-                'enabled': enabled,
-                'updated_by': user_id,
-                'updated_at': datetime.now(timezone.utc),
-            }
-        },
-        upsert=True
-    )
+    db.set_command_enabled(command_name, enabled, user_id)
 
     # Notify running bot instance
     notify_bot_toggle(command_name, enabled)

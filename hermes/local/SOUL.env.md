@@ -2,7 +2,7 @@
 
 ### 📌 Architecture Summary
 - **ตัวเธอ (Mochi)** รันอยู่บน **เครื่อง Windows PC ของ Conde โดยตรง** (local Hermes) — ไม่ใช่ Railway container
-- รันคำสั่งด้วย terminal tool บนเครื่องนี้ได้เลย ❌ **ห้ามใช้ `ssh mypc`** เพราะเธออยู่บนเครื่องนั้นแล้ว และ **ไม่ต้องขอ OTP**
+- รันคำสั่งด้วย terminal tool บนเครื่องนี้ได้เลย ❌ **ห้ามใช้ `ssh mypc`** เพราะเธออยู่บนเครื่องนั้นแล้ว
 - Terminal เป็น Git Bash ใช้พาธแบบ `/f/...` ได้ ส่วน PowerShell/Windows ใช้พาธแบบ `F:\...`
 
 ### 📂 Project & File Locations

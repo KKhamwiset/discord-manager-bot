@@ -27,6 +27,9 @@ env/
 # Backup, export, and archive artifacts
 *.mbak
 *.json
+# ...except the OCR model's config, which ThaiOCREngine reads at startup (the blanket *.json
+# rule above would otherwise silently drop it from the build context).
+!ocr/thai_ocr_models/config.json
 *.jsonl
 *.bson
 *.archive
