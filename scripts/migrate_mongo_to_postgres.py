@@ -148,8 +148,25 @@ def migrate_std_id(db, cur, report: Report) -> None:
         report.expected["student_id"] += 1
 
 
-def migrate_schedules(db, cur, report: Report) -> None:
+def _schedule_user_docs(db):
+    """Yield {user_id, Mon: [...], ...} per user. Two shapes exist: flat per-user documents, and
+    an older {guild_id, schedules: [[{user_id, ...}], ...]} aggregate holding them nested."""
+    def walk(node):
+        if isinstance(node, list):
+            for child in node:
+                yield from walk(child)
+        elif isinstance(node, dict):
+            if "user_id" in node:
+                yield node
+            elif "schedules" in node:
+                yield from walk(node["schedules"])
+
     for doc in db["schedules"].find({}):
+        yield from walk(doc)
+
+
+def migrate_schedules(db, cur, report: Report) -> None:
+    for doc in _schedule_user_docs(db):
         user_id = to_int(doc.get("user_id"), "schedules.user_id", report)
         if user_id is None:
             continue

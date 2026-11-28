@@ -52,6 +52,9 @@ def mongo(monkeypatch):
             {"name": "broken"},                          # no time -> skipped
         ], "Tue": [], "Fri": [{"name": "CS103", "time": "08:00-09:00", "room": "-", "professor": "-"}]},
         {"user_id": 2},
+        # legacy aggregate: nested lists of per-user docs
+        {"guild_id": "111", "schedules": [[{"user_id": 3, "Sun": [
+            {"name": "CS201", "time": "10:00-11:00", "room": "-", "professor": "-"}]}]]},
     ])
     db["easycard"].insert_one({"guild_id": "111", "easycards": [
         {"user_id": "1", "card_number": "1234567890"}, {"user_id": "1", "card_number": "dup"},
@@ -86,7 +89,7 @@ def test_full_migration_force_and_dry_run(mongo, capsys):
     assert run("--force") == 0
     assert counts() == {
         "guild_config": 2, "guild_tnt_user": 2, "guild_channel": 2, "guild_channel_command": 3,
-        "command_config": 2, "student_id": 2, "schedule_class": 3, "easycard": 2, "restaurant": 2,
+        "command_config": 2, "student_id": 2, "schedule_class": 4, "easycard": 2, "restaurant": 2,
     }
     out = capsys.readouterr().out
     assert "MISMATCH" not in out
