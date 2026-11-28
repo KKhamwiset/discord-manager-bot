@@ -358,12 +358,14 @@ class Schedule(commands.Cog):
 
         if api_unreachable:
             codes = ", ".join(c.course_code for c in api_unreachable)
-            fallback_view = OcrFallbackView(ctx.author, self.db, api_unreachable)
-            await ctx.send(
+            content = (
                 f"⚠️ เชื่อมต่อฐานข้อมูลวิชา (reg.kmutnb.ac.th) ไม่สำเร็จสำหรับ: {codes}\n"
-                "อ่านรหัสวิชาได้แล้ว แต่ต้องกรอกวัน/เวลา/ห้องเองด้านล่าง (เลือกวันเรียนของแต่ละวิชา แล้วกรอกฟอร์มที่เปิดขึ้น):",
-                view=fallback_view,
+                "อ่านรหัสวิชาได้แล้ว แต่ต้องกรอกวัน/เวลา/ห้องเองด้านล่าง (เลือกวันเรียนของแต่ละวิชา แล้วกรอกฟอร์มที่เปิดขึ้น):"
             )
+            # A view holds at most 5 Selects, so send one message per 5 courses.
+            for i in range(0, len(api_unreachable), 5):
+                fallback_view = OcrFallbackView(ctx.author, self.db, api_unreachable[i:i + 5])
+                await ctx.send(content if i == 0 else "⬇️ ต่อ:", view=fallback_view)
 
 async def setup(bot):
     await bot.add_cog(Schedule(bot))
