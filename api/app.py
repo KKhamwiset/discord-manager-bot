@@ -2,7 +2,7 @@ import os
 from flask import Flask
 from flask_cors import CORS
 from dotenv import load_dotenv
-from pymongo import MongoClient
+from db import Database
 # Load environment variables
 load_dotenv()
 
@@ -15,8 +15,9 @@ def create_app():
     if not jwt_secret or not jwt_secret.strip():
         raise RuntimeError('JWT_SECRET is required')
     app.config['SECRET_KEY'] = jwt_secret
-    app.config['MONGO_URI'] = os.getenv('MONGO_URI')
-    app.config['MONGO_DB'] = os.getenv('MONGO_DB') or os.getenv('MAIN_DB') or 'discord_bot_db'
+    app.config['DATABASE_URL'] = os.getenv('DATABASE_URL')
+    if not app.config['DATABASE_URL']:
+        raise RuntimeError('DATABASE_URL is required')
     
     # Discord OAuth2 config
     app.config['DISCORD_CLIENT_ID'] = os.getenv('DISCORD_CLIENT_ID')
@@ -30,13 +31,8 @@ def create_app():
         os.getenv('FRONTEND_URL')
     ], supports_credentials=True)
     
-    # MongoDB connection
-    mongo_client = MongoClient(
-        app.config['MONGO_URI'],
-        serverSelectionTimeoutMS=5000,
-        maxPoolSize=20
-    )
-    app.db = mongo_client[app.config['MONGO_DB']]
+    # PostgreSQL connection pool
+    app.db = Database(app.config['DATABASE_URL'])
     
     # Register blueprints
     from routes.auth import auth_bp

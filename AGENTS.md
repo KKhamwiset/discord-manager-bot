@@ -6,7 +6,7 @@ This file contains system architecture, deployment commands, coding guidelines, 
 
 ## 🌸 Project Overview
 **Mochi Bot** is a multi-purpose Discord bot designed for server management, academic scheduling (KMUTNB curriculum integration), and Discord server utilities. It is fully integrated with a containerized tech stack comprising:
-1. **Discord Bot (`main_bot/`)**: Built on `discord.py` and MongoDB.
+1. **Discord Bot (`main_bot/`)**: Built on `discord.py` and PostgreSQL.
 2. **REST API (`api/`)**: A Flask-based API for stats extraction and bot configuration management.
 3. **Web Dashboard (`dashboard/`)**: A Next.js (TypeScript) interface for managing command statistics and real-time visualization.
 
@@ -15,7 +15,7 @@ This file contains system architecture, deployment commands, coding guidelines, 
 ## 🛠️ Tech Stack & Key Parameters
 - **Language**: Python 3.10+ (Bot & API), TypeScript (Dashboard)
 - **Discord Library**: `discord.py` 2.x (using Application Commands / hybrid commands)
-- **Database**: MongoDB (async queries using `Motor` driver via `AsyncIOMotorClient`)
+- **Database**: PostgreSQL (bot: `asyncpg` pool in `main_bot/db/`; API: `psycopg` in `api/db.py`). Schema lives in `main_bot/db/schema.sql` and is applied on bot start. Config: `DATABASE_URL`.
 - **Web App**: Next.js (App Router) + Tailwind CSS
 - **Prefixes**: Case-insensitive prefix support — handles `b`, `B`, `t`, `T`, and Bot Mentions.
 - **Default Bot Presence**: "In Sakura Garden 🌸"
@@ -94,7 +94,7 @@ docker-compose -f docker-compose.prod.yml up -d --build
 
 ### Bot Cogs (`discord.ext.commands`)
 1. **Use Hybrid Commands**: Define commands using `@commands.hybrid_command()` to automatically register both traditional text-prefix commands (`bcmd`) and Slash Commands (`/cmd`).
-2. **Async Operations**: All external queries and API calls must be async. Use Motor's async query syntax (e.g. `await self.db.collection.find_one(...)`).
+2. **Async Operations**: All external queries and API calls must be async. Use the repositories on `bot.db` (e.g. `await self.bot.db.schedules.get(user_id)`); add new queries to `main_bot/db/repos.py`.
 3. **Validation Guards**: Restrict restricted commands with validation decorators (e.g., `@validation.role()` or `@validation.channel()`).
 
 ### Discord Gateway Compatibility

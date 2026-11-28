@@ -6,12 +6,14 @@ except ModuleNotFoundError:  # Allow importing main_bot.main from repository tes
     from main_bot import validation
 from discord.ext import commands
 from dotenv import load_dotenv
-from motor.motor_asyncio import AsyncIOMotorClient
+try:
+    from db import Database
+except ModuleNotFoundError:  # Allow importing main_bot.main from repository tests.
+    from main_bot.db import Database
 load_dotenv()
 
 TOKEN = os.getenv("DISCORD_TOKEN")
-MONGO_URI = os.getenv("MONGO_URI")
-MONGO_DB = os.getenv("MONGO_DB") or os.getenv("MAIN_DB") or "discord_bot_db"
+DATABASE_URL = os.getenv("DATABASE_URL")
 GUILD_ID = int(os.getenv("GUILD_ID", "0"))
 
 intents = discord.Intents.default()
@@ -37,18 +39,6 @@ PROTECTED_COMMANDS = {
     "ping",
     "info",
 }
-
-
-class Mongo:
-    def __init__(self, uri: str, db_name: str):
-        self.client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=5000, maxPoolSize=20)
-        self.db = self.client[db_name]
-
-    async def pingdb(self):
-        await self.client.admin.command("ping")
-
-    async def close(self):
-        self.client.close()
 
 
 class Core(commands.Cog):
@@ -111,12 +101,12 @@ class BotInitDB(commands.Bot):
             activity=Game(name="In Sakura Garden 🌸"),
             status=discord.Status.idle if os.getenv("INSTANCE", "Dev").strip().lower() in {"dev", "devs", "development", "local"} else discord.Status.online
         )
-        if not TOKEN or not MONGO_URI:
-            raise RuntimeError("Missing TOKEN or MONGO_URI")
+        if not TOKEN or not DATABASE_URL:
+            raise RuntimeError("Missing DISCORD_TOKEN or DATABASE_URL")
 
         self.is_paused = False
-        self.mongo = Mongo(MONGO_URI, MONGO_DB)
-        self.db = self.mongo.db
+        # Connected in setup_hook (needs the running event loop).
+        self.db = Database(DATABASE_URL)
         self.disabled_commands: set[str] = set()
         instance_name = os.getenv("INSTANCE", "Dev").strip().lower()
         self.instance = "dev" if instance_name in {"dev", "devs", "development", "local"} else "server"
@@ -124,8 +114,6 @@ class BotInitDB(commands.Bot):
         self.add_check(self.check_command_enabled)
         self.add_check(validation.channel)
         self.tree.interaction_check = self.check_slash_enabled
-
-        print("✅ Mongo connected" if self.db is not None else "❌ Mongo failed")
 
     async def check_command_enabled(self, ctx: commands.Context) -> bool:
         if not ctx.command:
@@ -159,9 +147,7 @@ class BotInitDB(commands.Bot):
     async def load_disabled_commands(self):
         try:
             self.disabled_commands.clear()
-            cursor = self.db["command_config"].find({"enabled": False})
-            async for doc in cursor:
-                name = doc.get("command_name")
+            for name in await self.db.commands.disabled_names():
                 if name and name not in PROTECTED_COMMANDS:
                     self.disabled_commands.add(name)
             print(f"🔒 Loaded {len(self.disabled_commands)} disabled commands from DB: {self.disabled_commands}")
@@ -182,31 +168,9 @@ class BotInitDB(commands.Bot):
             return True
         return False
 
-    async def refactor_db(self, enabled=False):
-        if not enabled:
-            return
-
-        print("Starting Migration...")
-        db = self.db["authorize_user"]
-        schema = {
-            "guild_id" : str(os.getenv("GUILD_ID")),
-            "user_id" : ["273760138135863296","274127380577124352"]
-        }
-        await db.update_one(
-            {"guild_id": schema["guild_id"]},
-            {"$set": schema},                 
-            upsert=True                   
-        )
-        print("✅ Migration completed")
-        
-
-
-                
-
-            
     async def setup_hook(self):
         print("Starting Setup Hook...")
-        await self.mongo.pingdb()
+        await self.db.connect()
         await self.load_disabled_commands()
         await self.add_cog(Core(self))
         await self._load_all_extensions() 
@@ -219,7 +183,6 @@ class BotInitDB(commands.Bot):
         else:
             print("🌍 Production Mode: Syncing Globally...")
             await self.tree.sync()
-        await self.refactor_db()
 
     async def on_message(self, message):
         # Ignore other bots — but allow heartbeat messages through to the
@@ -344,7 +307,7 @@ class BotInitDB(commands.Bot):
             logger.info("💤 Bot status set to sleeping before shutdown")
         except Exception:
             pass
-        await self.mongo.close()
+        await self.db.close()
         await super().close()
 
     async def _load_all_extensions(self, exclude: list[str] | None = None):

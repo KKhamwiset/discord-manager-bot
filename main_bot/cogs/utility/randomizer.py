@@ -11,11 +11,7 @@ class Randomizer(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.col = self.bot.db["restaurant_choices"]
-        if self.col is not None:
-            print("✅ Randomizer Cog connection, OK.")
-        else:
-            print("❌ Randomizer Cog connection failed.")
+        self.repo = self.bot.db.restaurants
 
     # ---------- util ----------
     def _filtering(self, name: str, exclude: list[str]) -> bool:
@@ -46,10 +42,6 @@ class Randomizer(commands.Cog):
             await asyncio.sleep(DELAY_SEC)
             await ctx.send(embed=embed)
 
-    async def get_guild_doc(self, guild_id: str):
-        """Helper to get the guild document, ensuring the array exists."""
-        return await self.col.find_one({"guild_id": guild_id})
-
     # ---------- commands ----------
 
     @commands.command(
@@ -72,18 +64,9 @@ class Randomizer(commands.Cog):
 
         invoked = (ctx.invoked_with or "").lower()
         rtype = "sr" if invoked in ("arand", "asr") else "ssr"
-        guild_id = str(ctx.guild.id)
-        exists = await self.col.find_one({
-            "guild_id": guild_id,
-            "restaurant": {
-                "$elemMatch": {
-                    "restaurant": {"$regex":f"^{re.escape(name)}$", "$options": "i"}, 
-                    "type": rtype
-                }
-            }
-        })
+        guild_id = ctx.guild.id
 
-        if exists:
+        if await self.repo.exists(guild_id, name, rtype):
             return await self.send_embed(
                 ctx,
                 "Already Exists",
@@ -92,13 +75,7 @@ class Randomizer(commands.Cog):
                 discord.Color.orange(),
             )
 
-        await self.col.update_one(
-            {"guild_id": guild_id},
-            {
-                "$push": {"restaurant": {"restaurant": name, "type": rtype}}
-            },
-            upsert=True
-        )
+        await self.repo.add(guild_id, name, rtype)
 
         await self.send_embed(
             ctx,
@@ -112,7 +89,7 @@ class Randomizer(commands.Cog):
     @validation.guild_only()
     async def rand(self, ctx: commands.Context, *exclude: str):
         """Pick a random restaurant from list."""
-        guild_id = str(ctx.guild.id)
+        guild_id = ctx.guild.id
         
         is_params = ':' in ''.join(exclude)
 
@@ -128,8 +105,8 @@ class Randomizer(commands.Cog):
             else:
                 exclude = []
 
-        doc = await self.get_guild_doc(guild_id)
-        if not doc or "restaurant" not in doc:
+        items = await self.repo.list(guild_id)
+        if not items:
             return await self.send_embed(
                 ctx, "No Choices", "⚠️ No restaurants found for this server.", discord.Color.orange()
             )
@@ -140,7 +117,7 @@ class Randomizer(commands.Cog):
         is_ssr = invoke_with == "ssr"
         type_selection =  lambda item: item.get("type") == "ssr" if is_ssr else item.get("type") == "sr"
 
-        for item in doc["restaurant"]:
+        for item in items:
             if type_selection(item):
                 r_name = item.get("restaurant", "")
                 is_excluded = False
@@ -175,19 +152,15 @@ class Randomizer(commands.Cog):
     @validation.guild_only()
     async def list_rand(self, ctx: commands.Context):
         """List all restaurants by type."""
-        guild_id = str(ctx.guild.id)
-        doc = await self.get_guild_doc(guild_id)
-        
         sr_list = []
         ssr_list = []
 
-        if doc and "restaurant" in doc:
-            for item in doc["restaurant"]:
-                name = item.get("restaurant", "Unknown")
-                if item.get("type") == "sr":
-                    sr_list.append(name)
-                elif item.get("type") == "ssr":
-                    ssr_list.append(name)
+        for item in await self.repo.list(ctx.guild.id):
+            name = item.get("restaurant", "Unknown")
+            if item.get("type") == "sr":
+                sr_list.append(name)
+            elif item.get("type") == "ssr":
+                ssr_list.append(name)
 
         sr = sorted(sr_list, key=str.casefold)
         ssr = sorted(ssr_list, key=str.casefold)
@@ -251,14 +224,9 @@ class Randomizer(commands.Cog):
                 discord.Color.orange(),
             )
         
-        guild_id = str(ctx.guild.id)
-        
-        result = await self.col.update_one(
-            {"guild_id": guild_id},
-            {"$pull": {"restaurant": {"restaurant": name}}}
-        )
+        deleted = await self.repo.delete(ctx.guild.id, name)
 
-        if result.modified_count == 0:
+        if deleted == 0:
             await self.send_embed(
                 ctx,
                 "Not Found",

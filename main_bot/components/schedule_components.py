@@ -53,12 +53,10 @@ async def _validate_time_room(interaction: discord.Interaction, time: str, room:
 
 
 async def get_user_schedule(db_collection, guild_id: int, user_id: int):
-        # Schedules are stored as one flat {user_id, Mon: [...], Tue: [...], ...} document per
-        # user -- this is what AddClassModal/EditInfoModal/ConfirmView actually write (via
-        # update_one({"user_id": ...}, ...)), and what generate_options()/ClassEmbedStrategy
-        # already expect to read. `guild_id` is kept in the signature for the existing call
-        # sites but schedules are not scoped per-guild.
-        return await db_collection.find_one({"user_id": user_id})
+    # `db_collection` is the ScheduleRepo. Returns {"Mon": [{name,time,room,professor}, ...], ...}
+    # (only days that have classes) or None when the user has no classes. `guild_id` is kept in
+    # the signature for the existing call sites but schedules are not scoped per-guild.
+    return await db_collection.get(user_id)
 
 async def generate_options(db, guild_id, user_id):
     doc = await get_user_schedule(db, guild_id, user_id)
@@ -66,8 +64,9 @@ async def generate_options(db, guild_id, user_id):
         return []
 
     options = []
-    for date_key, subjects_list in doc.items():
-        if date_key in ["_id", "user_id"] or not subjects_list: continue
+    for _, date_key in DAYS_TH_EN:
+        subjects_list = doc.get(date_key)
+        if not subjects_list: continue
         
         day_th = DAY_EN_TO_TH.get(date_key, date_key)
         
@@ -158,20 +157,9 @@ class EditInfoModal(ui.Modal,title="แก้ไขข้อมูลราย�
 
         prof = self.prof_input.value.strip()
 
-        filter_ = {
-            "user_id" : interaction.user.id,
-            f"{self.date}.name" : self.subject 
-        }
-        update_operation = {
-            "$set": {
-                f"{self.date}.$.name": subject,
-                f"{self.date}.$.time": time,
-                f"{self.date}.$.room": room_final,
-                f"{self.date}.$.professor": prof
-            }
-        }
-        
-        await self.db_collection.update_one(filter_, update_operation)
+        await self.db_collection.update(
+            interaction.user.id, self.date, self.subject, subject, time, room_final, prof
+        )
 
         await interaction.response.send_message(
             f"✅ แก้ไขวิชา **{subject}** \n🗓️ วัน**{DAY_EN_TO_TH.get(self.date)}** เวลา `{time}` ห้อง `{room_final}` \nอาจารย์ `{prof}`",
@@ -232,17 +220,8 @@ class AddClassModal(ui.Modal, title="เพิ่มวิชาในตาร�
             return
         time, room_final = validation_result
         
-        new_class = {
-            "name": subject,
-            "time": time,
-            "room": room_final,
-            "professor" : prof
-        }
-
-        await self.db_collection.update_one(
-            {"user_id": interaction.user.id},
-            {"$push": {day_en: new_class}},
-            upsert=True
+        await self.db_collection.add(
+            interaction.user.id, day_en, subject, time, room_final, prof
         )
 
         await interaction.response.send_message(
@@ -415,9 +394,8 @@ class ConfirmView(ui.View):
 
     @ui.button(label="ยืนยันลบ", style=discord.ButtonStyle.danger, emoji="🗑️")
     async def confirm(self, interaction: discord.Interaction, button: ui.Button):
-        await self.db.update_one(
-            {"user_id": self.user_id},
-            {"$pull": {self.day_key: {"name": self.subject_name,"room": self.subject_room,"professor": self.subject_professor}}}
+        await self.db.delete(
+            self.user_id, self.day_key, self.subject_name, self.subject_room, self.subject_professor
         )
         
         await interaction.response.edit_message(
@@ -477,7 +455,7 @@ class AmbiguousCourse:
 async def write_course_to_schedule(db_collection, user_id: int, course: CourseClass):
     """Pushes one meeting entry per day the course meets, in the same shape AddClassModal
     writes. Returns (added, skipped_as_duplicate)."""
-    existing = await db_collection.find_one({"user_id": user_id}) or {}
+    existing = await db_collection.get(user_id) or {}
     subject_name = f"{course.coursecode} {course.coursename}".strip()
     professor = format_instructors(course.classinstructorname)
 
@@ -491,13 +469,7 @@ async def write_course_to_schedule(db_collection, user_id: int, course: CourseCl
         if already_there:
             skipped += 1
             continue
-        await db_collection.update_one(
-            {"user_id": user_id},
-            {"$push": {entry.day_en: {
-                "name": subject_name, "time": time_str, "room": entry.room, "professor": professor,
-            }}},
-            upsert=True,
-        )
+        await db_collection.add(user_id, entry.day_en, subject_name, time_str, entry.room, professor)
         added += 1
     return added, skipped
 

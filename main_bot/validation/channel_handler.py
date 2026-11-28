@@ -22,8 +22,7 @@ async def global_channel_check(ctx: commands.Context) -> bool:
                         ] or (ctx.command.cog_name and ctx.command.cog_name in ["Core", "Maintenance", "Info"]):
         return True
     
-    collection = ctx.bot.db["guild_config"]
-    doc = await collection.find_one({"_id": str(ctx.guild.id)})
+    doc = await ctx.bot.db.guilds.get(ctx.guild.id)
     if not doc:
         return True
 

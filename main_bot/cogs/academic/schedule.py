@@ -22,11 +22,6 @@ class Schedule(commands.Cog):
         self._ocr_engine = None
         self._ocr_lock = asyncio.Lock()
         self._kmutnb = KmutnbClient()
-        try:
-            if self.db is not None:
-                print("✅ Schedule Cog connection, OK.")
-        except Exception as e:
-            print(f"❌ Schedule Cog connection failed: {e}")
 
     async def cog_unload(self):
         await self._kmutnb.close()
@@ -43,11 +38,11 @@ class Schedule(commands.Cog):
 
     @property
     def db(self):
-        return self.bot.db["schedules"]
+        return self.bot.db.schedules
 
     @property
     def examdb(self):
-        return self.bot.db["std_id"]
+        return self.bot.db.students
 
     @discord.app_commands.command(
     name="addstdid",
@@ -70,18 +65,13 @@ class Schedule(commands.Cog):
             )
         user = interaction.user
         user_id = user.id
-        doc = await self.examdb.find_one({"user_id": user_id})
-        if doc and doc.get("std_id") is not None:
+        if await self.examdb.get(user_id) is not None:
             return await interaction.response.send_message(
                 f"รหัสนักศึกษาของ `{user.display_name}` ถูกเพิ่มไว้แล้ว",
                 ephemeral=True
             )
         
-        await self.examdb.update_one(
-            {"user_id": user_id},
-            {"$set": {"std_id": std_id}},
-            upsert=True
-        )
+        await self.examdb.set(user_id, std_id)
         await interaction.response.send_message(
             f"✅ เพิ่มรหัสนักศึกษา `{std_id}` เรียบร้อยแล้ว",
             ephemeral=True
@@ -107,18 +97,13 @@ class Schedule(commands.Cog):
             )
         user = interaction.user
         user_id = user.id
-        doc = await self.examdb.find_one({"user_id": user_id})
-        if not doc or doc.get("std_id") is None:
+        if await self.examdb.get(user_id) is None:
             return await interaction.response.send_message(
                 f"❌ รหัสนักศึกษาของ `{user.display_name}` ยังไม่มีในระบบ กรุณาใช้คำสั่ง `/addstdid` ก่อน",
                 ephemeral=True
             )
         
-        await self.examdb.update_one(
-            {"user_id": user_id},
-            {"$set": {"std_id": std_id}},
-            upsert=True
-        )
+        await self.examdb.set(user_id, std_id)
         await interaction.response.send_message(
             f"✅ แก้ไขรหัสนักศึกษาเป็น `{std_id}` เรียบร้อยแล้ว",
             ephemeral=True
@@ -138,18 +123,9 @@ class Schedule(commands.Cog):
                 resolved = await resolve_members(ctx, user_handler)
                 if resolved: user = resolved[0]
 
-        main_cursor = await self.examdb.find_one({
-            "guild_id": str(ctx.guild.id)
-        })
+        std_id = await self.examdb.get(user.id)
 
-        if main_cursor is None: 
-            return await ctx.send("DB Error")
-        
-        doc = next((
-            (item for item in main_cursor.get("member_id", []) if item["user_id"] == user.id)
-        ), None)
-
-        if not doc:
+        if not std_id:
             return await ctx.send(f"🤔 {user.display_name} ยังไม่มีตารางสอบนะ!")
 
         # Scrape Data
@@ -159,7 +135,7 @@ class Schedule(commands.Cog):
             if url == "":
                 return await msg.edit(content="API Endpoint not found")
 
-            params = {"IDcard": doc.get("std_id", "")}
+            params = {"IDcard": std_id}
             
             r = await self.bot.loop.run_in_executor(None, lambda: requests.get(url, params=params, timeout=5))
             r.encoding = "utf-8"
