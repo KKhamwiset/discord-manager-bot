@@ -1,6 +1,7 @@
 import random
 import asyncio
 import discord
+from components import kit
 import re
 from discord.ext import commands
 import validation 
@@ -28,7 +29,7 @@ class Randomizer(commands.Cog):
         ctx: commands.Context,
         title: str,
         description: str,
-        color: discord.Color = discord.Color.blurple(),
+        color: discord.Color = kit.SAKURA,
         footer: str | None = None,
     ):
         embed = discord.Embed(title=title, description=description, color=color)
@@ -59,7 +60,7 @@ class Randomizer(commands.Cog):
                 "Invalid Usage",
                 "⚠️ Please provide a restaurant name to add.\n\n"
                 "Usage: `!arand <name>` for standard or `!assr <name>` for special.",
-                discord.Color.orange(),
+                kit.WARN,
             )
 
         invoked = (ctx.invoked_with or "").lower()
@@ -72,7 +73,7 @@ class Randomizer(commands.Cog):
                 "Already Exists",
                 f"⚠️ **{name}** is already in the "
                 f"{'**special** ' if rtype == 'ssr' else ''}list.",
-                discord.Color.orange(),
+                kit.WARN,
             )
 
         await self.repo.add(guild_id, name, rtype)
@@ -82,7 +83,7 @@ class Randomizer(commands.Cog):
             "Added",
             f"✅ Added **{name}** to the "
             f"{'**special** ' if rtype == 'ssr' else ''}randomizer list.",
-            discord.Color.green(),
+            kit.OK,
         )
 
     @commands.command(name="nrand", aliases=["sr","ssr"], help="Pick a random restaurant.")
@@ -108,7 +109,7 @@ class Randomizer(commands.Cog):
         items = await self.repo.list(guild_id)
         if not items:
             return await self.send_embed(
-                ctx, "No Choices", "⚠️ No restaurants found for this server.", discord.Color.orange()
+                ctx, "No Choices", "⚠️ No restaurants found for this server.", kit.WARN
             )
 
         candidates = []
@@ -134,7 +135,7 @@ class Randomizer(commands.Cog):
                 ctx,
                 "No Choices",
                 "⚠️ No **standard** restaurants available (or all were excluded).",
-                discord.Color.orange(),
+                kit.WARN,
                 footer="Add one with !arand <name>",
             )
 
@@ -144,7 +145,7 @@ class Randomizer(commands.Cog):
             ctx,
             "Today's Pick (Standard)",
             f"🍽️ **{picked}** 🎉",
-            discord.Color.purple(),
+            kit.SAKURA,
         )
 
 
@@ -186,7 +187,7 @@ class Randomizer(commands.Cog):
         async def send_list_embed(title: str, color: discord.Color, items: list[str], empty_msg: str):
             if not items:
                 return await self.send_embed(
-                    ctx, title, f"⚠️ {empty_msg}", discord.Color.orange()
+                    ctx, title, f"⚠️ {empty_msg}", kit.WARN
                 )
 
             text = bullets(items)
@@ -207,8 +208,8 @@ class Randomizer(commands.Cog):
                 await asyncio.sleep(DELAY_SEC)
                 await ctx.send(embed=embed)
 
-        await send_list_embed("🍱 Standard Restaurants", discord.Color.purple(), sr, "No standard restaurants found.")
-        await send_list_embed("⭐ Special Restaurants", discord.Color.gold(), ssr, "No special restaurants found.")
+        await send_list_embed("🍱 Standard Restaurants", kit.SAKURA, sr, "No standard restaurants found.")
+        await send_list_embed("⭐ Special Restaurants", kit.SAKURA_DEEP, ssr, "No special restaurants found.")
 
     
     @commands.command(name="drand", aliases=["dres"], help="Delete a randomizer entry by name.")
@@ -221,7 +222,7 @@ class Randomizer(commands.Cog):
                 "Invalid Usage",
                 "⚠️ Please provide a restaurant name to delete.\n\n"
                 "Usage: `!drand <restaurant_name>`",
-                discord.Color.orange(),
+                kit.WARN,
             )
         
         deleted = await self.repo.delete(ctx.guild.id, name)
@@ -231,14 +232,14 @@ class Randomizer(commands.Cog):
                 ctx,
                 "Not Found",
                 f"⚠️ **{name}** was not found in the randomizer list (or DB error).",
-                discord.Color.orange(),
+                kit.WARN,
             )
         else:
             await self.send_embed(
                 ctx,
                 "Deleted",
                 f"✅ Removed **{name}** from the randomizer list.",
-                discord.Color.green(),
+                kit.OK,
             )
 
 async def setup(bot: commands.Bot):

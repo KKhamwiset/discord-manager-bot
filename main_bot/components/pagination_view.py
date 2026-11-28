@@ -3,6 +3,8 @@ from discord.ext import commands
 from abc import ABC, abstractmethod
 import datetime
 
+from components import kit
+
 
 class ScheduleEmbedStrategy(ABC):
     @abstractmethod
@@ -26,7 +28,7 @@ class ExamEmbedStrategy(ScheduleEmbedStrategy):
     def create_embed(self, data_chunk: list, current_page: int, total_pages: int, user: discord.Member) -> discord.Embed:
         embed = discord.Embed(
             title=f"🎓 ตารางสอบ: {user.display_name}",
-            color=discord.Color.gold(),
+            color=kit.SAKURA_DEEP,
             timestamp=datetime.datetime.now()
         )
         embed.set_thumbnail(url=user.display_avatar.url)
@@ -66,7 +68,7 @@ class ClassEmbedStrategy(ScheduleEmbedStrategy):
         
         embed = discord.Embed(
             title=f"📅 ตารางเรียน: {user.display_name}",
-            color=discord.Color.teal(),
+            color=kit.SAKURA,
             timestamp=datetime.datetime.now()
         )
         embed.set_thumbnail(url=user.display_avatar.url)
@@ -97,9 +99,12 @@ class ClassEmbedStrategy(ScheduleEmbedStrategy):
 # ==========================================
 # 4. The Pagination View (Context)
 # ==========================================
-class PaginationView(discord.ui.View):
+class PaginationView(kit.OwnerView):
+    """◀ ▶ pager plus a close button. Only the person who ran the command can use it, and the
+    buttons grey out on timeout instead of dying silently."""
+
     def __init__(self, data, strategy: ScheduleEmbedStrategy, user: discord.Member, invoke: discord.Member, sep=5):
-        super().__init__(timeout=60)
+        super().__init__(invoke, timeout=120)
         self.data = data
         self.strategy = strategy
         self.user = user
@@ -107,6 +112,7 @@ class PaginationView(discord.ui.View):
         self.sep = sep
         self.current_page = 0
         self.total_pages = (len(data) + sep - 1) // sep
+        self.add_item(kit.CloseButton(label="ปิด", text="ปิดแล้ว"))
         self.update_buttons()
 
     def get_current_embed(self):
@@ -116,33 +122,17 @@ class PaginationView(discord.ui.View):
         return self.strategy.create_embed(data_chunk, self.current_page, self.total_pages, self.user)
 
     def update_buttons(self):
-        self.children[0].disabled = self.current_page == 0
-        self.children[1].disabled = self.current_page == self.total_pages - 1
-        # Disable both if there is only 1 page
-        if self.total_pages <= 1:
-            self.children[0].disabled = True
-            self.children[1].disabled = True
+        self.prev_button.disabled = self.current_page == 0
+        self.next_button.disabled = self.current_page >= self.total_pages - 1
 
-    @discord.ui.button(label="◀", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="◀", style=discord.ButtonStyle.primary, row=0)
     async def prev_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if self.invoke != interaction.user:
-            return await interaction.response.defer()
         self.current_page -= 1
         self.update_buttons()
         await interaction.response.edit_message(embed=self.get_current_embed(), view=self)
 
-    @discord.ui.button(label="▶", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="▶", style=discord.ButtonStyle.primary, row=0)
     async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if self.invoke != interaction.user:
-            return await interaction.response.defer()
         self.current_page += 1
         self.update_buttons()
         await interaction.response.edit_message(embed=self.get_current_embed(), view=self)
-
-    async def on_timeout(self):
-        for child in self.children:
-            child.disabled = True
-        try:
-            await self.message.edit(view=self)
-        except discord.HTTPException:
-            pass

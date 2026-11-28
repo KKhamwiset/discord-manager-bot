@@ -1,6 +1,7 @@
 import discord, re, asyncio
 from discord import ui
 
+from components import kit
 from kmutnb_api import CourseClass
 from ocr.class_schedule_parser import parse_classtime, format_instructors
 
@@ -33,7 +34,7 @@ async def _validate_time_room(interaction: discord.Interaction, time: str, room:
     time_pattern = r"^([0-1]?\d|2[0-3]):([0-5]\d)\s*-\s*([0-1]?\d|2[0-3]):([0-5]\d)$"
     if not re.match(time_pattern, time):
         await interaction.response.send_message(
-            "❌ **รูปแบบเวลาไม่ถูกต้อง**\nกรุณาใช้รูปแบบ `HH:MM-HH:MM` (เช่น 09:00-12:00)", 
+            embed=kit.error("รูปแบบเวลาไม่ถูกต้อง", "กรุณาใช้รูปแบบ `HH:MM-HH:MM` (เช่น 09:00-12:00)"),
             ephemeral=True
         )
         return None
@@ -43,7 +44,7 @@ async def _validate_time_room(interaction: discord.Interaction, time: str, room:
         room_pattern = r"(^\d{0,2}-\d{3,5}(/\d)?$)|^-$"
         if not re.match(room_pattern, room):
             await interaction.response.send_message(
-                "❌ **รหัสห้องไม่ถูกต้อง**\nกรุณาใช้รูปแบบเช่น `72-405`(ตัวเลข 0-2 หลัก - ตัวเลข 3-5 หลัก)\nหรือ - หากไม่มีห้องเรียน",
+                embed=kit.error("รหัสห้องไม่ถูกต้อง", "กรุณาใช้รูปแบบเช่น `72-405` หรือ `-` หากไม่มีห้องเรียน"),
                 ephemeral=True
             )
             return None
@@ -89,9 +90,19 @@ async def _regenerate_view(db_collection, user, original_msg, SelectorClass):
     if new_options:
         new_selector = SelectorClass(db_collection, user, options=new_options[:25]) 
         new_view = AddClassView(user, db_collection, new_selector)
+        new_view.message = original_msg
         await original_msg.edit(view=new_view)
     else:
-        await original_msg.edit(content="✅ คุณจัดการวิชาเรียนหมดแล้ว!", view=None)
+        await original_msg.edit(content=None, embed=kit.success(description="คุณจัดการวิชาเรียนหมดแล้ว!"), view=None)
+
+def class_card(title: str, subject: str, day_th: str, time: str, room: str, prof: str) -> discord.Embed:
+    embed = kit.success(title, f"**{subject}**")
+    embed.add_field(name="🗓️ วัน", value=day_th, inline=True)
+    embed.add_field(name="⏰ เวลา", value=f"`{time}`", inline=True)
+    embed.add_field(name="📍 ห้อง", value=f"`{room}`", inline=True)
+    embed.add_field(name="👨‍🏫 อาจารย์", value=prof or "-", inline=False)
+    return embed
+
 
 class EditInfoModal(ui.Modal,title="แก้ไขข้อมูลรายวิชา"):
     
@@ -162,7 +173,7 @@ class EditInfoModal(ui.Modal,title="แก้ไขข้อมูลราย�
         )
 
         await interaction.response.send_message(
-            f"✅ แก้ไขวิชา **{subject}** \n🗓️ วัน**{DAY_EN_TO_TH.get(self.date)}** เวลา `{time}` ห้อง `{room_final}` \nอาจารย์ `{prof}`",
+            embed=class_card("แก้ไขวิชาแล้ว", subject, DAY_EN_TO_TH.get(self.date), time, room_final, prof),
             ephemeral=True
         )
         await _regenerate_view(self.db_collection, interaction.user, self.original_msg, editSubjectSelect)
@@ -206,7 +217,7 @@ class AddClassModal(ui.Modal, title="เพิ่มวิชาในตาร�
     async def on_submit(self, interaction: discord.Interaction):
         day_en = DAY_TH_TO_EN.get(self.selected_day_th)
         if not day_en:
-            await interaction.response.send_message("❌ เกิดข้อผิดพลาดเกี่ยวกับวัน", ephemeral=True)
+            await interaction.response.send_message(embed=kit.error(description="เกิดข้อผิดพลาดเกี่ยวกับวัน"), ephemeral=True)
             return
 
         time = self.time_input.value.strip()
@@ -225,7 +236,7 @@ class AddClassModal(ui.Modal, title="เพิ่มวิชาในตาร�
         )
 
         await interaction.response.send_message(
-            f"✅ บันทึกวิชา **{subject}** \n🗓️ วัน**{self.selected_day_th}** เวลา `{time}` ห้อง `{room_final}` \nอาจารย์ `{prof}`",
+            embed=class_card("บันทึกวิชาแล้ว", subject, self.selected_day_th, time, room_final, prof),
             ephemeral=True
         )
 
@@ -278,7 +289,14 @@ class DaySelect(ui.Select):
         modal = AddClassModal(self.db_collection, selected_day_th)
         await interaction.response.send_modal(modal)
         await asyncio.sleep(0.5)
-        await _regenerate_view(self.db_collection, interaction.user, interaction.message, DaySelect)
+        # Reset the picker so it can be used again. (DaySelect takes only `db`, so it can't go
+        # through _regenerate_view, which is for the subject pickers.)
+        fresh = AddClassView(interaction.user, self.db_collection, DaySelect(self.db_collection))
+        fresh.message = interaction.message
+        try:
+            await interaction.message.edit(view=fresh)
+        except discord.HTTPException:
+            pass
 
 class OcrPrefillDaySelect(ui.Select):
     """Used only by OcrFallbackView, not the ordinary /addclass flow (that's still plain
@@ -305,28 +323,19 @@ class OcrPrefillDaySelect(ui.Select):
             pass
 
 
-class OcrFallbackView(ui.View):
+class OcrFallbackView(kit.OwnerView):
     """Shown when the KMUTNB API couldn't be reached for one or more OCR-detected course codes
     (network error, the service rejecting server-side requests, etc.). Each one still goes
     through the ordinary manual add-class path -- a day picker, then the usual AddClassModal --
     just with the subject field pre-filled from OCR so there's less to retype by hand."""
 
     def __init__(self, author: discord.Member, db_collection, candidates: list):
-        super().__init__(timeout=300)
+        super().__init__(author, timeout=300)
         self.author = author
         for cand in candidates[:5]:  # stay within Discord's 5-action-row-per-view limit
             subject = cand.course_code + (f" S.{cand.section}" if cand.section else "")
             self.add_item(OcrPrefillDaySelect(db_collection, subject))
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user != self.author:
-            await interaction.response.send_message("เมนูนี้ไม่ใช่ของคุณนะ!", ephemeral=True)
-            return False
-        return True
-
-    async def on_timeout(self):
-        for child in self.children:
-            child.disabled = True
+        self.add_item(kit.CloseButton(label="ปิดเมนู", text="ปิดเมนูแล้ว", row=min(len(self.children), 4)))
 
 
 class delSubjectSelect(BaseSubjectSelect):
@@ -349,12 +358,12 @@ class delSubjectSelect(BaseSubjectSelect):
             )
             day_th = DAY_EN_TO_TH.get(day_key, day_key)
             await interaction.response.send_message(
-                f"⚠️ **ยืนยันการลบ?**\nคุณต้องการลบวิชา **{name}** (วัน{day_th}) ใช่หรือไม่?", 
-                view=view, 
+                embed=kit.warn("ยืนยันการลบ?", f"คุณต้องการลบวิชา **{name}** (วัน{day_th}) ใช่หรือไม่?"),
+                view=view,
                 ephemeral=True
             )
         else:
-            await interaction.response.send_message("❌ หาวิชาไม่เจอ (อาจถูกลบไปแล้ว)", ephemeral=True)
+            await interaction.response.send_message(embed=kit.error(description="หาวิชาไม่เจอ (อาจถูกลบไปแล้ว)"), ephemeral=True)
 
 class editSubjectSelect(BaseSubjectSelect):
     def __init__(self, db, author : discord.Member, options):
@@ -365,7 +374,7 @@ class editSubjectSelect(BaseSubjectSelect):
         name, day_key, time, room, prof = await self._find_subject_data(selected_value)
 
         if not name:
-            await interaction.response.send_message("❌ ไม่พบข้อมูล", ephemeral=True)
+            await interaction.response.send_message(embed=kit.error(description="ไม่พบข้อมูล"), ephemeral=True)
             return
             
         modal=EditInfoModal(db_collection=self.db_collection,
@@ -381,9 +390,17 @@ class editSubjectSelect(BaseSubjectSelect):
         await _regenerate_view(self.db_collection, interaction.user, interaction.message, editSubjectSelect)
 
 
-class ConfirmView(ui.View):
-    def __init__(self, db, user_id, day_key, subject_name, subject_room,subject_professor,original_msg):
-        super().__init__(timeout=60)
+class _IdOnly:
+    """Minimal stand-in so OwnerView can compare ids when only a user id is known."""
+    def __init__(self, id): self.id = id
+
+
+class ConfirmView(kit.OwnerView):
+    """Delete confirmation. Only the person who opened the menu can confirm or cancel it."""
+    not_owner_text = "ปุ่มนี้ไม่ใช่ของคุณนะ!"
+
+    def __init__(self, db, user_id, day_key, subject_name, subject_room, subject_professor, original_msg):
+        super().__init__(_IdOnly(user_id), timeout=60)
         self.db = db
         self.user_id = user_id
         self.day_key = day_key
@@ -397,9 +414,9 @@ class ConfirmView(ui.View):
         await self.db.delete(
             self.user_id, self.day_key, self.subject_name, self.subject_room, self.subject_professor
         )
-        
         await interaction.response.edit_message(
-            content=f"✅ ลบวิชา **{self.subject_name}** (วัน{DAY_EN_TO_TH.get(self.day_key, self.day_key)}) เรียบร้อยแล้ว!",
+            content=None,
+            embed=kit.success(description=f"ลบวิชา **{self.subject_name}** (วัน{DAY_EN_TO_TH.get(self.day_key, self.day_key)}) เรียบร้อยแล้ว!"),
             view=None
         )
         await _regenerate_view(self.db, interaction.user, self.original_message, delSubjectSelect)
@@ -407,23 +424,20 @@ class ConfirmView(ui.View):
 
     @ui.button(label="ยกเลิก", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: ui.Button):
-        await interaction.response.edit_message(content="❌ ยกเลิกการลบแล้ว", view=None)
-        self.value = False
+        await interaction.response.edit_message(content=None, embed=kit.info(description="ยกเลิกการลบแล้ว"), view=None)
         self.stop()
 
 
-class AddClassView(ui.View):
+class AddClassView(kit.OwnerView):
+    """Container for one select menu, with a Close button so the user can back out any time."""
+    not_owner_text = "ปุ่มนี้ไม่ใช่ของคุณนะ!"
+
     def __init__(self, author: discord.Member, db_collection, Selector: ui.Select):
-        super().__init__(timeout=180)
+        super().__init__(author, timeout=180)
         self.author = author
         self.db_collection = db_collection
         self.add_item(Selector)
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user != self.author:
-            await interaction.response.send_message("ปุ่มนี้ไม่ใช่ของคุณนะ!", ephemeral=True)
-            return False
-        return True
+        self.add_item(kit.CloseButton(label="ปิดเมนู", text="ปิดเมนูแล้ว", row=1))
 
 
 # --- OCR timetable import review ---
@@ -501,14 +515,14 @@ class SectionPickSelect(ui.Select):
         await interaction.response.edit_message(view=self.view)
 
 
-class OcrReviewView(ui.View):
+class OcrReviewView(kit.OwnerView):
     """Shown after /addclassimage OCRs a screenshot and looks each detected course code up
     against the KMUTNB API. `resolved` entries are added as-is on confirm; each `ambiguous`
     entry needs a section picked from its own Select first, or it's skipped."""
 
     def __init__(self, author: discord.Member, db_collection,
                  resolved: list, ambiguous: list, not_found: list):
-        super().__init__(timeout=180)
+        super().__init__(author, timeout=180)
         self.author = author
         self.db_collection = db_collection
         self.resolved = resolved  # list[ResolvedCourse]
@@ -522,12 +536,6 @@ class OcrReviewView(ui.View):
         self.remaining = ambiguous[OCR_SELECTS_PER_PAGE:]
         for amb in self.shown:
             self.add_item(SectionPickSelect(amb))
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user != self.author:
-            await interaction.response.send_message("ปุ่มนี้ไม่ใช่ของคุณนะ!", ephemeral=True)
-            return False
-        return True
 
     @ui.button(label="ยืนยันเพิ่มลงตาราง", style=discord.ButtonStyle.success, emoji="✅")
     async def confirm(self, interaction: discord.Interaction, button: ui.Button):
@@ -576,17 +584,8 @@ class OcrReviewView(ui.View):
 
     @ui.button(label="ยกเลิก", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: ui.Button):
-        await interaction.response.edit_message(content="❌ ยกเลิกแล้ว ไม่มีอะไรถูกบันทึก", embed=None, view=None)
+        await interaction.response.edit_message(content=None, embed=kit.info(description="ยกเลิกแล้ว ไม่มีอะไรถูกบันทึก"), view=None)
         self.stop()
-
-    async def on_timeout(self):
-        for child in self.children:
-            child.disabled = True
-        if self.message:
-            try:
-                await self.message.edit(view=self)
-            except discord.HTTPException:
-                pass
 
 
 def build_ocr_review_embed(resolved: list, ambiguous: list, not_found: list,
@@ -594,7 +593,7 @@ def build_ocr_review_embed(resolved: list, ambiguous: list, not_found: list,
     embed = discord.Embed(
         title="📸 ตรวจสอบก่อนเพิ่มเข้าตาราง",
         description="ตรวจความถูกต้องก่อนกดยืนยัน ข้อมูลวิชา/เวลา/ห้องมาจากฐานข้อมูล Reg โดยตรง ไม่ได้อ่านจากภาพ",
-        color=discord.Color.blurple(),
+        color=kit.SAKURA,
     )
     if resolved:
         lines = []

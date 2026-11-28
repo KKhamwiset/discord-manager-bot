@@ -5,6 +5,7 @@ import validation
 from discord.ext import commands
 from components.pagination_view import PaginationView, ExamEmbedStrategy, ClassEmbedStrategy
 from components.schedule_components import *
+from components import kit
 from validation import resolve_members
 import re, datetime , os, asyncio
 import requests
@@ -112,7 +113,7 @@ class Schedule(commands.Cog):
     @commands.command(name="examschedule", aliases=["ex", "exam"])
     @validation.guild_only()
     async def exam_schedule(self, ctx: commands.Context, user_handler: discord.Member | str = None):
-        if self.examdb is None: return await ctx.send("❌ DB Error")
+        if self.examdb is None: return await ctx.send(embed=kit.error(description="DB Error"))
         
         user = ctx.author
 
@@ -173,11 +174,11 @@ class Schedule(commands.Cog):
                       help="Add subject data to user's database")
     @validation.guild_only()
     async def add_class_interactive(self, ctx: commands.Context):
-        if self.db is None: return await ctx.send("❌ DB Error")
+        if self.db is None: return await ctx.send(embed=kit.error(description="DB Error"))
         
         selector=DaySelect(self.db)
         view = AddClassView(author=ctx.author, db_collection=self.db, Selector=selector)
-        await ctx.send("เลือกวันเรียนเพื่อเพิ่มวิชา 👇", view=view)
+        await kit.send_view(ctx, view, embed=kit.info("เพิ่มวิชา", "เลือกวันเรียนที่จะเพิ่มวิชา 👇"))
 
     @commands.command(name="editclass",
                       aliases=["ec","esch"],
@@ -185,11 +186,11 @@ class Schedule(commands.Cog):
     @validation.guild_only()
     async def edit_class_info(self,ctx :commands.Context):
         if self.db is None:
-            return await ctx.send("❌ DB Error")
+            return await ctx.send(embed=kit.error(description="DB Error"))
         option = await generate_options(self.db,ctx.guild.id, ctx.author.id)
         selector=editSubjectSelect(self.db,ctx.author,option)
         view = AddClassView(author=ctx.author,db_collection=self.db,Selector=selector)
-        await ctx.send("เลือกวิชาที่ต้องการแก้ไข 👇", view=view)
+        await kit.send_view(ctx, view, embed=kit.info("แก้ไขวิชา", "เลือกวิชาที่ต้องการแก้ไข 👇"))
         
     @commands.command(
             name="myschedule", 
@@ -199,7 +200,7 @@ class Schedule(commands.Cog):
     @validation.guild_only()
     async def my_schedule(self, ctx: commands.Context, user_handler: discord.Member | str = None, *params: str):
 
-        if self.db is None: return await ctx.send("❌ DB Error")
+        if self.db is None: return await ctx.send(embed=kit.error(description="DB Error"))
     
         user = ctx.author
         if user_handler:
@@ -237,7 +238,7 @@ class Schedule(commands.Cog):
                       )
     @validation.guild_only()
     async def delete_class(self, ctx: commands.Context):
-        if self.db is None: return await ctx.send("❌ DB Error")
+        if self.db is None: return await ctx.send(embed=kit.error(description="DB Error"))
         doc = await get_user_schedule(self.db,ctx.guild.id, ctx.author.id)
         if not doc:
             await ctx.send("🤔 คุณยังไม่มีตารางเรียน")
@@ -252,7 +253,7 @@ class Schedule(commands.Cog):
         selector = delSubjectSelect(self.db, ctx.author, options[:25])
         view = AddClassView(author=ctx.author, db_collection=self.db, Selector=selector)
 
-        await ctx.send("เลือกรายวิชาที่ต้องการจะลบ 👇", view=view)
+        await kit.send_view(ctx, view, embed=kit.info("ลบวิชา", "เลือกรายวิชาที่ต้องการจะลบ 👇"))
 
     @commands.hybrid_command(
         name="addclassimage",
@@ -273,7 +274,7 @@ class Schedule(commands.Cog):
         semester: str = None,
     ):
         if self.db is None:
-            return await ctx.send("❌ DB Error")
+            return await ctx.send(embed=kit.error(description="DB Error"))
         if not (image.content_type or "").startswith("image/"):
             return await ctx.send("❌ กรุณาแนบไฟล์ภาพ (PNG/JPG) มาด้วย", ephemeral=True)
 
@@ -287,7 +288,7 @@ class Schedule(commands.Cog):
             loop = asyncio.get_running_loop()
             lines = await loop.run_in_executor(None, engine.read_bytes, image_bytes)
         except Exception as e:
-            return await ctx.send(f"⚠️ อ่านภาพไม่สำเร็จ: {e}")
+            return await ctx.send(embed=kit.warn(description=f"อ่านภาพไม่สำเร็จ: {e}"))
 
         candidates = extract_candidates(lines)
         if not candidates:
@@ -341,7 +342,7 @@ class Schedule(commands.Cog):
             # A view holds at most 5 Selects, so send one message per 5 courses.
             for i in range(0, len(api_unreachable), 5):
                 fallback_view = OcrFallbackView(ctx.author, self.db, api_unreachable[i:i + 5])
-                await ctx.send(content if i == 0 else "⬇️ ต่อ:", view=fallback_view)
+                await kit.send_view(ctx, fallback_view, content=content if i == 0 else "⬇️ ต่อ:")
 
 async def setup(bot):
     await bot.add_cog(Schedule(bot))
