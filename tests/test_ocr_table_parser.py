@@ -432,3 +432,24 @@ async def test_add_class_image_auto_switches_semester_when_guessed_term_mismatch
         "080303601": "78-313",
     }
     assert all(not r.from_ocr for r in view.resolved)
+
+
+def test_course_class_from_raw_extracts_instructor_list():
+    from kmutnb_api import CourseClass
+    from ocr.class_schedule_parser import format_instructors
+
+    raw = {
+        "classid": 1,
+        "coursecode": "040613113",
+        "coursename": "RESEARCH METHODS IN COMP SCI",
+        "sectioncode": "1",
+        "classinstructorname": None,
+        "instructor": [
+            {"prefixname": "ผู้ช่วยศาสตราจารย์ ดร.", "officername": "ธรรศฎภณ", "officersurname": "สุระศักดิ์"},
+            {"prefixname": "อาจารย์", "officername": "สมชาย", "officersurname": "ใจดี"},
+        ],
+    }
+    cc = CourseClass.from_raw(raw)
+    assert format_instructors(cc.classinstructorname) == (
+        "ผู้ช่วยศาสตราจารย์ ดร.ธรรศฎภณ สุระศักดิ์, อาจารย์ สมชาย ใจดี"
+    )

@@ -28,6 +28,31 @@ def _base_api_url() -> str:
     return f"https://reg.kmutnb.ac.th/regapiweb{random.randint(1, 3)}/api/th"
 
 
+def _extract_instructor_names(d: dict) -> str:
+    """Read instructor names from either legacy `classinstructorname` or the `instructor` list."""
+    legacy = (d.get("classinstructorname") or "").strip()
+    if legacy:
+        return legacy
+    instructors = d.get("instructor")
+    if not isinstance(instructors, list):
+        return ""
+    names = []
+    for item in instructors:
+        if not isinstance(item, dict):
+            continue
+        prefix = (item.get("prefixname") or "").strip()
+        first = (item.get("officername") or "").strip()
+        last = (item.get("officersurname") or "").strip()
+        full = " ".join(p for p in (first, last) if p)
+        if prefix and full:
+            combined = f"{prefix}{full}" if prefix.endswith(".") else f"{prefix} {full}"
+        else:
+            combined = prefix or full
+        if combined:
+            names.append(combined)
+    return "<LI>".join(names)
+
+
 @dataclass
 class CourseClass:
     classid: int
@@ -55,7 +80,7 @@ class CourseClass:
             totalseat=d.get("totalseat", 0),
             enrollseat=d.get("enrollseat", 0),
             classstatusdes=d.get("classstatusdes", ""),
-            classinstructorname=d.get("classinstructorname") or "",
+            classinstructorname=_extract_instructor_names(d),
             classtime=d.get("classtime") or "",
             classexam=d.get("classexam") or "",
             courseunit=d.get("courseunit", ""),
