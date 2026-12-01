@@ -27,7 +27,7 @@ _TIME_RE = re.compile(r" (\d{2}:\d{2})-(\d{2}:\d{2})")
 _ROOM_RE = re.compile(r"ห้อง ([^\s<]*)")
 
 # What _validate_time_room() in components/schedule_components.py accepts for a room code.
-_VALID_ROOM_RE = re.compile(r"(^\d{0,2}-\d{3,5}(/\d)?$)|^-$")
+_VALID_ROOM_RE = re.compile(r"(^[A-Za-z]?\d{0,3}-[A-Za-z0-9]{2,6}(?:/[A-Za-z0-9]+)?$)|^-$")
 
 
 @dataclass

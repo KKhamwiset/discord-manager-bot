@@ -41,10 +41,10 @@ async def _validate_time_room(interaction: discord.Interaction, time: str, room:
 
     room_final = "ไม่ระบุ"
     if room and room != "ไม่ระบุ":
-        room_pattern = r"(^\d{0,2}-\d{3,5}(/\d)?$)|^-$"
+        room_pattern = r"(^[A-Za-z]?\d{0,3}-[A-Za-z0-9]{2,6}(?:/[A-Za-z0-9]+)?$)|^-$"
         if not re.match(room_pattern, room):
             await interaction.response.send_message(
-                embed=kit.error("รหัสห้องไม่ถูกต้อง", "กรุณาใช้รูปแบบเช่น `72-405` หรือ `-` หากไม่มีห้องเรียน"),
+                embed=kit.error("รหัสห้องไม่ถูกต้อง", "กรุณาใช้รูปแบบเช่น `72-405`, `46-B503` หรือ `-` หากไม่มีห้องเรียน"),
                 ephemeral=True
             )
             return None
@@ -85,15 +85,28 @@ async def generate_options(db, guild_id, user_id):
     return options
 
 async def _regenerate_view(db_collection, user, original_msg, SelectorClass):
-    new_options = await generate_options(db_collection, user.guild.id, user.id)
+    if original_msg is None:
+        return
+    try:
+        guild_id = user.guild.id if getattr(user, "guild", None) else 0
+        new_options = await generate_options(db_collection, guild_id, user.id)
+    except Exception as exc:
+        print(f"[SCHEDULE] Failed to refresh view options: {type(exc).__name__}: {exc}", flush=True)
+        return
 
-    if new_options:
-        new_selector = SelectorClass(db_collection, user, options=new_options[:25]) 
-        new_view = AddClassView(user, db_collection, new_selector)
-        new_view.message = original_msg
-        await original_msg.edit(view=new_view)
-    else:
-        await original_msg.edit(content=None, embed=kit.success(description="คุณจัดการวิชาเรียนหมดแล้ว!"), view=None)
+    try:
+        if new_options:
+            new_selector = SelectorClass(db_collection, user, options=new_options[:25])
+            if SelectorClass is delSubjectSelect:
+                new_view = DelClassView(user, db_collection, new_selector)
+            else:
+                new_view = AddClassView(user, db_collection, new_selector)
+            new_view.message = original_msg
+            await original_msg.edit(view=new_view)
+        else:
+            await original_msg.edit(content=None, embed=kit.success(description="คุณจัดการวิชาเรียนหมดแล้ว!"), view=None)
+    except discord.HTTPException:
+        pass
 
 def class_card(title: str, subject: str, day_th: str, time: str, room: str, prof: str) -> discord.Embed:
     embed = kit.success(title, f"**{subject}**")
@@ -168,9 +181,17 @@ class EditInfoModal(ui.Modal,title="แก้ไขข้อมูลราย�
 
         prof = self.prof_input.value.strip()
 
-        await self.db_collection.update(
-            interaction.user.id, self.date, self.subject, subject, time, room_final, prof
-        )
+        try:
+            await self.db_collection.update(
+                interaction.user.id, self.date, self.subject, subject, time, room_final, prof
+            )
+        except Exception as exc:
+            print(f"[SCHEDULE] Failed to update class: {type(exc).__name__}: {exc}", flush=True)
+            await interaction.response.send_message(
+                embed=kit.error("บันทึกการแก้ไขไม่สำเร็จ", "ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่อีกครั้ง"),
+                ephemeral=True,
+            )
+            return
 
         await interaction.response.send_message(
             embed=class_card("แก้ไขวิชาแล้ว", subject, DAY_EN_TO_TH.get(self.date), time, room_final, prof),
@@ -181,7 +202,14 @@ class EditInfoModal(ui.Modal,title="แก้ไขข้อมูลราย�
 
 
 class AddClassModal(ui.Modal, title="เพิ่มวิชาในตารางเรียน"):
-    def __init__(self, db_collection, selected_day_th: str, prefill_subject: str = ""):
+    def __init__(
+        self,
+        db_collection,
+        selected_day_th: str,
+        prefill_subject: str = "",
+        prefill_room: str = "",
+        prefill_prof: str = "",
+    ):
         super().__init__()
         self.db_collection = db_collection
         self.selected_day_th = selected_day_th
@@ -197,19 +225,21 @@ class AddClassModal(ui.Modal, title="เพิ่มวิชาในตาร�
             placeholder="GEN101 General Physics",
             required=True,
             max_length=100,
-            default=prefill_subject or None,
+            default=prefill_subject[:100] if prefill_subject else None,
         )
         self.room_input = ui.TextInput(
             label="ห้องเรียน (หากไม่มีให้ใส่ -)",
             placeholder="72-405",
             required=True,
             max_length=50,
+            default=prefill_room[:50] if prefill_room else None,
         )
         self.prof_input = ui.TextInput(
             label="อาจารย์ (หากไม่มีให้ใส่ -)",
             placeholder="Prof. John Doe",
             required=True,
             max_length=50,
+            default=prefill_prof[:50] if prefill_prof else None,
         )
         for item in (self.time_input, self.subject_input, self.room_input, self.prof_input):
             self.add_item(item)
@@ -231,9 +261,17 @@ class AddClassModal(ui.Modal, title="เพิ่มวิชาในตาร�
             return
         time, room_final = validation_result
         
-        await self.db_collection.add(
-            interaction.user.id, day_en, subject, time, room_final, prof
-        )
+        try:
+            await self.db_collection.add(
+                interaction.user.id, day_en, subject, time, room_final, prof
+            )
+        except Exception as exc:
+            print(f"[SCHEDULE] Failed to add class: {type(exc).__name__}: {exc}", flush=True)
+            await interaction.response.send_message(
+                embed=kit.error("บันทึกวิชาไม่สำเร็จ", "ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่อีกครั้ง"),
+                ephemeral=True,
+            )
+            return
 
         await interaction.response.send_message(
             embed=class_card("บันทึกวิชาแล้ว", subject, self.selected_day_th, time, room_final, prof),
@@ -300,22 +338,36 @@ class DaySelect(ui.Select):
 
 class OcrPrefillDaySelect(ui.Select):
     """Used only by OcrFallbackView, not the ordinary /addclass flow (that's still plain
-    DaySelect, untouched). Picking a day opens the ordinary AddClassModal with its subject
-    field pre-filled from OCR, so the user only has to type time/room/professor."""
+    DaySelect, untouched). Picking a day opens the ordinary AddClassModal with fields
+    pre-filled from OCR, so the user only has to fill in missing details."""
 
-    def __init__(self, db_collection, prefill_subject: str):
+    def __init__(
+        self,
+        db_collection,
+        prefill_subject: str,
+        prefill_room: str = "",
+        prefill_prof: str = "",
+    ):
         self.db_collection = db_collection
         self.prefill_subject = prefill_subject
+        self.prefill_room = prefill_room
+        self.prefill_prof = prefill_prof
         options = [discord.SelectOption(label=th, value=th, emoji="🗓️") for th, en in DAYS_TH_EN]
         super().__init__(
-            placeholder=f"{prefill_subject}: เลือกวันเรียน...",
+            placeholder=f"{prefill_subject[:70]}: เลือกวันเรียน..."[:150],
             min_values=1, max_values=1, options=options,
         )
 
     async def callback(self, interaction: discord.Interaction):
-        modal = AddClassModal(self.db_collection, self.values[0], prefill_subject=self.prefill_subject)
+        modal = AddClassModal(
+            self.db_collection,
+            self.values[0],
+            prefill_subject=self.prefill_subject,
+            prefill_room=self.prefill_room,
+            prefill_prof=self.prefill_prof,
+        )
         await interaction.response.send_modal(modal)
-        self.placeholder = f"{self.prefill_subject}: {self.values[0]} ✅ (กรอกเวลา/ห้องในฟอร์มที่เปิดขึ้น)"
+        self.placeholder = f"{self.prefill_subject[:60]}: {self.values[0]} ✅ (กรอกเวลา/ห้องในฟอร์มที่เปิดขึ้น)"[:150]
         self.disabled = True
         try:
             await interaction.message.edit(view=self.view)
@@ -324,17 +376,21 @@ class OcrPrefillDaySelect(ui.Select):
 
 
 class OcrFallbackView(kit.OwnerView):
-    """Shown when the KMUTNB API couldn't be reached for one or more OCR-detected course codes
-    (network error, the service rejecting server-side requests, etc.). Each one still goes
-    through the ordinary manual add-class path -- a day picker, then the usual AddClassModal --
-    just with the subject field pre-filled from OCR so there's less to retype by hand."""
+    """Shown when the KMUTNB API couldn't be reached and OCR could not extract the meeting
+    day/time for one or more detected course codes. Each one goes through the ordinary manual
+    add-class path with whatever OCR read (subject/room/professor) pre-filled."""
 
     def __init__(self, author: discord.Member, db_collection, candidates: list):
         super().__init__(author, timeout=300)
         self.author = author
-        for cand in candidates[:5]:  # stay within Discord's 5-action-row-per-view limit
-            subject = cand.course_code + (f" S.{cand.section}" if cand.section else "")
-            self.add_item(OcrPrefillDaySelect(db_collection, subject))
+        for cand in candidates[:4]:  # leave row 4 for CloseButton (Discord 5-row limit)
+            display_name = getattr(cand, "display_name", "")
+            if display_name:
+                subject = f"{cand.course_code} {display_name}".strip()[:100]
+            else:
+                subject = cand.course_code + (f" S.{cand.section}" if cand.section else "")
+            prof = getattr(cand, "professor", "") or ""
+            self.add_item(OcrPrefillDaySelect(db_collection, subject, prefill_prof=prof))
         self.add_item(kit.CloseButton(label="ปิดเมนู", text="ปิดเมนูแล้ว", row=min(len(self.children), 4)))
 
 
@@ -411,9 +467,20 @@ class ConfirmView(kit.OwnerView):
 
     @ui.button(label="ยืนยันลบ", style=discord.ButtonStyle.danger, emoji="🗑️")
     async def confirm(self, interaction: discord.Interaction, button: ui.Button):
-        await self.db.delete(
-            self.user_id, self.day_key, self.subject_name, self.subject_room, self.subject_professor
-        )
+        try:
+            await self.db.delete(
+                self.user_id, self.day_key, self.subject_name, self.subject_room, self.subject_professor
+            )
+        except Exception as exc:
+            print(f"[SCHEDULE] Failed to delete class: {type(exc).__name__}: {exc}", flush=True)
+            await interaction.response.edit_message(
+                content=None,
+                embed=kit.error("ลบวิชาไม่สำเร็จ", "ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่อีกครั้ง"),
+                view=None,
+            )
+            self.stop()
+            return
+
         await interaction.response.edit_message(
             content=None,
             embed=kit.success(description=f"ลบวิชา **{self.subject_name}** (วัน{DAY_EN_TO_TH.get(self.day_key, self.day_key)}) เรียบร้อยแล้ว!"),
@@ -425,6 +492,52 @@ class ConfirmView(kit.OwnerView):
     @ui.button(label="ยกเลิก", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: ui.Button):
         await interaction.response.edit_message(content=None, embed=kit.info(description="ยกเลิกการลบแล้ว"), view=None)
+        self.stop()
+
+
+class ConfirmDeleteAllView(kit.OwnerView):
+    """Confirmation prompt before wiping every class in a user's schedule."""
+    not_owner_text = "ปุ่มนี้ไม่ใช่ของคุณนะ!"
+
+    def __init__(self, db, user_id: int, total_count: int, original_msg: discord.Message | None):
+        super().__init__(_IdOnly(user_id), timeout=60)
+        self.db = db
+        self.user_id = user_id
+        self.total_count = total_count
+        self.original_message = original_msg
+
+    @ui.button(label="ยืนยันลบทั้งหมด", style=discord.ButtonStyle.danger, emoji="🗑️")
+    async def confirm(self, interaction: discord.Interaction, button: ui.Button):
+        self.stop()
+        try:
+            deleted = await self.db.delete_all(self.user_id)
+        except Exception as exc:
+            print(f"[SCHEDULE] Failed to delete all classes: {type(exc).__name__}: {exc}", flush=True)
+            await interaction.response.edit_message(
+                content=None,
+                embed=kit.error("ลบวิชาทั้งหมดไม่สำเร็จ", "ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่อีกครั้ง"),
+                view=None,
+            )
+            return
+
+        await interaction.response.edit_message(
+            content=None,
+            embed=kit.success(description=f"ลบตารางเรียนทั้งหมดเรียบร้อยแล้ว ({deleted} คาบ)!"),
+            view=None,
+        )
+        if self.original_message is not None:
+            try:
+                await self.original_message.edit(
+                    content=None,
+                    embed=kit.success(description=f"ลบตารางเรียนทั้งหมดเรียบร้อยแล้ว ({deleted} คาบ)!"),
+                    view=None,
+                )
+            except discord.HTTPException:
+                pass
+
+    @ui.button(label="ยกเลิก", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: ui.Button):
+        await interaction.response.edit_message(content=None, embed=kit.info(description="ยกเลิกการลบทั้งหมดแล้ว"), view=None)
         self.stop()
 
 
@@ -440,18 +553,73 @@ class AddClassView(kit.OwnerView):
         self.add_item(kit.CloseButton(label="ปิดเมนู", text="ปิดเมนูแล้ว", row=1))
 
 
+class DelClassView(kit.OwnerView):
+    """Delete-class menu: pick one subject from the dropdown, or wipe the whole schedule."""
+    not_owner_text = "ปุ่มนี้ไม่ใช่ของคุณนะ!"
+
+    def __init__(self, author: discord.Member, db_collection, selector: ui.Select):
+        super().__init__(author, timeout=180)
+        self.author = author
+        self.db_collection = db_collection
+        self.add_item(selector)
+
+        delete_all_btn = ui.Button(
+            label="ลบวิชาทั้งหมด",
+            style=discord.ButtonStyle.danger,
+            emoji="🗑️",
+            row=1,
+        )
+        delete_all_btn.callback = self._on_delete_all
+        self.add_item(delete_all_btn)
+        self.add_item(kit.CloseButton(label="ปิดเมนู", text="ปิดเมนูแล้ว", row=1))
+
+    async def _on_delete_all(self, interaction: discord.Interaction):
+        try:
+            doc = await self.db_collection.get(self.author.id)
+        except Exception as exc:
+            print(f"[SCHEDULE] Failed to fetch schedule for delete_all: {type(exc).__name__}: {exc}", flush=True)
+            await interaction.response.send_message(
+                embed=kit.error("ดึงข้อมูลไม่สำเร็จ", "ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่อีกครั้ง"),
+                ephemeral=True,
+            )
+            return
+
+        total = sum(len(items) for items in (doc or {}).values())
+        if total == 0:
+            await interaction.response.send_message(
+                embed=kit.info(description="ตารางเรียนว่างอยู่แล้ว ไม่มีวิชาให้ลบ"),
+                ephemeral=True,
+            )
+            return
+
+        confirm_view = ConfirmDeleteAllView(
+            db=self.db_collection,
+            user_id=self.author.id,
+            total_count=total,
+            original_msg=interaction.message or self.message,
+        )
+        await interaction.response.send_message(
+            embed=kit.warn(
+                "ยืนยันลบวิชาทั้งหมด?",
+                f"คุณต้องการลบตารางเรียนทั้งหมด (**{total} คาบ**) ใช่หรือไม่?\nการกระทำนี้ไม่สามารถย้อนกลับได้",
+            ),
+            view=confirm_view,
+            ephemeral=True,
+        )
+
+
 # --- OCR timetable import review ---
 
 OCR_SELECTS_PER_PAGE = 4
 
 class ResolvedCourse:
-    """A course+section the bot is confident about (an explicit "S.N" was read and matched
-    exactly one section, or the code only has one section offered this term) -- added as-is
-    on confirm, no further input needed."""
+    """A course+section ready to add on confirm — either matched via the KMUTNB API
+    or parsed directly from the timetable screenshot by OCR when the API is unavailable."""
 
-    def __init__(self, course: CourseClass, source_text: str):
+    def __init__(self, course: CourseClass, source_text: str, *, from_ocr: bool = False):
         self.course = course
         self.source_text = source_text
+        self.from_ocr = from_ocr
 
 
 class AmbiguousCourse:
@@ -470,7 +638,7 @@ async def write_course_to_schedule(db_collection, user_id: int, course: CourseCl
     """Pushes one meeting entry per day the course meets, in the same shape AddClassModal
     writes. Returns (added, skipped_as_duplicate)."""
     existing = await db_collection.get(user_id) or {}
-    subject_name = f"{course.coursecode} {course.coursename}".strip()
+    subject_name = f"{course.coursecode} {course.coursename}".strip()[:100]
     professor = format_instructors(course.classinstructorname)
 
     added, skipped = 0, 0
@@ -549,38 +717,52 @@ class OcrReviewView(kit.OwnerView):
         await interaction.response.edit_message(content="⏳ กำลังบันทึกลงตาราง...", view=self)
 
         total_added, total_skipped = 0, 0
+        failed_courses: list[str] = []
         for course in to_add:
-            added, skipped = await write_course_to_schedule(self.db_collection, interaction.user.id, course)
-            total_added += added
-            total_skipped += skipped
+            try:
+                added, skipped = await write_course_to_schedule(self.db_collection, interaction.user.id, course)
+                total_added += added
+                total_skipped += skipped
+            except Exception as exc:
+                print(
+                    f"[OCR] Failed writing course {course.coursecode}: {type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+                failed_courses.append(course.coursecode)
 
         unpicked = [a.course_code for a in self.shown if not a.chosen]
         lines = []
-        if to_add:
-            lines.append(f"✅ เพิ่มแล้ว {len(to_add)} วิชา ({total_added} คาบเรียนต่อสัปดาห์)")
+        succeeded_count = len(to_add) - len(failed_courses)
+        if succeeded_count > 0:
+            lines.append(f"✅ เพิ่มแล้ว {succeeded_count} วิชา ({total_added} คาบเรียนต่อสัปดาห์)")
         if total_skipped:
             lines.append(f"⏭️ ข้าม {total_skipped} คาบที่มีอยู่แล้วในตาราง")
+        if failed_courses:
+            lines.append(f"❌ บันทึกไม่สำเร็จ ({len(failed_courses)} วิชา): {', '.join(failed_courses)}")
         if unpicked:
             lines.append(f"⚠️ ยังไม่ได้เลือกตอนเรียนสำหรับ: {', '.join(unpicked)}")
         if self.not_found:
             lines.append(f"❓ หารหัสวิชานี้ไม่เจอในเทอมที่เลือก: {', '.join(self.not_found)}")
 
-        if self.remaining:
-            # Next batch of section picks; what was just saved is reported above it.
-            next_view = OcrReviewView(self.author, self.db_collection, [], self.remaining, [])
-            next_view.message = self.message
-            lines.append(f"🔽 เลือกตอนเรียนต่ออีก {len(self.remaining)} วิชาด้านล่าง แล้วกดยืนยันอีกครั้ง")
-            await interaction.edit_original_response(
-                content="\n".join(lines),
-                embed=build_ocr_review_embed([], self.remaining, [], unmatched_text=False),
-                view=next_view,
-            )
-            return
+        try:
+            if self.remaining:
+                # Next batch of section picks; what was just saved is reported above it.
+                next_view = OcrReviewView(self.author, self.db_collection, [], self.remaining, [])
+                next_view.message = self.message
+                lines.append(f"🔽 เลือกตอนเรียนต่ออีก {len(self.remaining)} วิชาด้านล่าง แล้วกดยืนยันอีกครั้ง")
+                await interaction.edit_original_response(
+                    content="\n".join(lines),
+                    embed=build_ocr_review_embed([], self.remaining, [], unmatched_text=False),
+                    view=next_view,
+                )
+                return
 
-        if not to_add:
-            lines.insert(0, "ไม่มีวิชาที่จะเพิ่ม (ยังไม่ได้เลือกตอนเรียนเลย)")
-        lines.append("ตรวจสอบได้ที่ `/myschedule` และแก้ไข/ลบได้ที่ `/editclass`, `/delclass`")
-        await interaction.edit_original_response(content="\n".join(lines), embed=None, view=None)
+            if not to_add:
+                lines.insert(0, "ไม่มีวิชาที่จะเพิ่ม (ยังไม่ได้เลือกตอนเรียนเลย)")
+            lines.append("ตรวจสอบได้ที่ `/myschedule` และแก้ไข/ลบได้ที่ `/editclass`, `/delclass`")
+            await interaction.edit_original_response(content="\n".join(lines), embed=None, view=None)
+        except discord.HTTPException:
+            pass
 
     @ui.button(label="ยกเลิก", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: ui.Button):
@@ -590,9 +772,24 @@ class OcrReviewView(kit.OwnerView):
 
 def build_ocr_review_embed(resolved: list, ambiguous: list, not_found: list,
                             unmatched_text: bool) -> discord.Embed:
+    any_ocr = any(getattr(r, "from_ocr", False) for r in resolved)
+    all_ocr = bool(resolved) and all(getattr(r, "from_ocr", False) for r in resolved) and not ambiguous
+    if all_ocr:
+        description = (
+            "ตรวจความถูกต้องก่อนกดยืนยัน ข้อมูลนี้อ่านจากภาพตารางโดยตรง (เชื่อมต่อ Reg API ไม่ได้)\n"
+            "หากมีตัวสะกดหรือห้องเรียนคลาดเคลื่อน สามารถแก้ทีหลังได้ที่ `/editclass`"
+        )
+    elif any_ocr:
+        description = (
+            "ตรวจความถูกต้องก่อนกดยืนยัน บางวิชาอ่านข้อมูลจากภาพตารางโดยตรง "
+            "หากมีจุดคลาดเคลื่อนสามารถแก้ทีหลังได้ที่ `/editclass`"
+        )
+    else:
+        description = "ตรวจความถูกต้องก่อนกดยืนยัน ข้อมูลวิชา/เวลา/ห้องมาจากฐานข้อมูล Reg โดยตรง ไม่ได้อ่านจากภาพ"
+
     embed = discord.Embed(
         title="📸 ตรวจสอบก่อนเพิ่มเข้าตาราง",
-        description="ตรวจความถูกต้องก่อนกดยืนยัน ข้อมูลวิชา/เวลา/ห้องมาจากฐานข้อมูล Reg โดยตรง ไม่ได้อ่านจากภาพ",
+        description=description,
         color=kit.SAKURA,
     )
     if resolved:
@@ -600,7 +797,10 @@ def build_ocr_review_embed(resolved: list, ambiguous: list, not_found: list,
         for r in resolved[:15]:
             meetings = parse_classtime(r.course.classtime)
             when = "; ".join(f"{m.day_th} {m.start_time}-{m.end_time} ห้อง {m.room}" for m in meetings)
-            lines.append(f"**{r.course.coursecode} S.{r.course.sectioncode}** {r.course.coursename}\n{when}")
+            sec_str = f" S.{r.course.sectioncode}" if r.course.sectioncode else ""
+            prof = format_instructors(r.course.classinstructorname)
+            prof_line = f"\n👨‍🏫 {prof}" if prof and prof != "-" else ""
+            lines.append(f"**{r.course.coursecode}{sec_str}** {r.course.coursename}\n🗓️ {when}{prof_line}")
         embed.add_field(name=f"✅ พร้อมเพิ่ม ({len(resolved)})", value="\n\n".join(lines)[:1024], inline=False)
     if ambiguous:
         codes = ", ".join(a.course_code for a in ambiguous)

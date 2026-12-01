@@ -74,6 +74,17 @@ class OwnerView(ui.View):
             except discord.HTTPException:
                 pass
 
+    async def on_error(self, interaction: discord.Interaction, err: Exception, item: ui.Item) -> None:
+        print(f"[UI ERROR] {type(self).__name__}.{type(item).__name__}: {type(err).__name__}: {err}", flush=True)
+        embed = error(description="เกิดข้อผิดพลาดระหว่างดำเนินการ กรุณาลองใหม่อีกครั้ง")
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(embed=embed, ephemeral=True)
+            else:
+                await interaction.response.send_message(embed=embed, ephemeral=True)
+        except discord.HTTPException:
+            pass
+
 
 class CloseButton(ui.Button):
     """Cancels the whole menu: removes the buttons and says so."""
