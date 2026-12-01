@@ -128,11 +128,6 @@ def role_mutation_error(
     return None
 
 
-# Kept for compatibility with extensions outside this authorization migration.
-def role_validation():
-    return manage_guild()
-
-
 async def resolve_roles(ctx, raw_params: list[str]) -> list[discord.Role]:
     if not isinstance(raw_params, (list, tuple)):
         raw_params = [raw_params]

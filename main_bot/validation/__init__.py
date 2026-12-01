@@ -1,5 +1,4 @@
 from .role_handler import (
-    role_validation as role,
     guild_only,
     manage_guild,
     manage_roles,

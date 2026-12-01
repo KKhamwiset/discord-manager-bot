@@ -1,7 +1,6 @@
 import asyncio
 import discord
 from components import kit
-import os
 import requests
 from discord.ext import commands
 from discord import app_commands
@@ -123,7 +122,6 @@ class Info(commands.Cog):
                 )
             else:
                 converted_thb = amount / rate
-                converted_twd = amount * rate
                 await ctx.send(
                     f"🇹🇼 **{amount} TWD** is approximately 🇹🇭 **{converted_thb:.2f} THB**\n"
                     f"*(Rate: 1 THB = {rate:.4f} TWD on {date} | 1 TWD = {(1/rate):.4f} THB)*"

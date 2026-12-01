@@ -15,15 +15,6 @@ class Randomizer(commands.Cog):
         self.repo = self.bot.db.restaurants
 
     # ---------- util ----------
-    def _filtering(self, name: str, exclude: list[str]) -> bool:
-        """Helper to check if name matches any exclude patterns."""
-        candidate = []
-        for ex in exclude:
-            if re.search(re.escape(ex), name, re.IGNORECASE):
-                return True
-            candidate.append(name)
-        return candidate
-    
     async def send_embed(
         self,
         ctx: commands.Context,
@@ -96,15 +87,9 @@ class Randomizer(commands.Cog):
 
         if exclude and not is_params:
             return
-            
-        if exclude is None:
-            exclude = []
-        else:
-            exclude_str = ' '.join(list(exclude))
-            if ':' in exclude_str:
-                exclude = exclude_str.split(":")[-1].split()
-            else:
-                exclude = []
+
+        exclude_str = ' '.join(exclude)
+        exclude = exclude_str.split(":")[-1].split() if ':' in exclude_str else []
 
         items = await self.repo.list(guild_id)
         if not items:

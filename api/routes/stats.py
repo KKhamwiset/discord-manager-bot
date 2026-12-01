@@ -1,7 +1,6 @@
 import os
 import requests
 from flask import Blueprint, jsonify, current_app
-from routes.auth import token_required
 
 stats_bp = Blueprint('stats', __name__)
 

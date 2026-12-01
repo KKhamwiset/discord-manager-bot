@@ -6,15 +6,6 @@ from kmutnb_api import CourseClass
 from ocr.class_schedule_parser import parse_classtime, format_instructors
 
 # --- Configuration ---
-DAY_ALIASES = {
-    "mon": ["monday", "mon", "m"],
-    "tue": ["tuesday", "tue", "t"],
-    "wed": ["wednesday", "wed", "w"],
-    "thu": ["thursday", "thu", "th"],
-    "fri": ["friday", "fri", "f"],
-    "sat": ["saturday", "sat", "s"],
-    "sun": ["sunday", "sun", "su"],
-}
 DAYS_TH_EN = [
     ("จันทร์", "Mon"),
     ("อังคาร", "Tue"),
@@ -24,11 +15,8 @@ DAYS_TH_EN = [
     ("เสาร์", "Sat"),
     ("อาทิตย์", "Sun"),
 ]
-DAYS_ORDER_TH = [d[0] for d in DAYS_TH_EN]
 DAY_TH_TO_EN = {th: en for th, en in DAYS_TH_EN}
 DAY_EN_TO_TH = {en: th for th, en in DAYS_TH_EN}
-DAY_TH_LOWER_TO_EN = {th.lower(): en for th, en in DAYS_TH_EN}
-DAY_LOWER_TH_TO_TH = {th.lower(): th for th, en in DAYS_TH_EN}
 
 async def _validate_time_room(interaction: discord.Interaction, time: str, room: str) -> tuple[str, str] | None:
     time_pattern = r"^([0-1]?\d|2[0-3]):([0-5]\d)\s*-\s*([0-1]?\d|2[0-3]):([0-5]\d)$"

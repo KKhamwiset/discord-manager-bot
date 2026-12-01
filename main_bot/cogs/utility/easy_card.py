@@ -1,8 +1,6 @@
-from aiohappyeyeballs import types
 import asyncio
 import base64
 import datetime
-import json
 import re
 import requests
 import discord
@@ -359,8 +357,6 @@ class EasyCard(commands.Cog):
                 type(e).__name__,
                 repr(e),
             )
-
-        except Exception as e:
             error_text = f"❌ Something went wrong: `{type(e).__name__}: {e}`"
             if status_message:
                 await status_message.edit(content=error_text, embed=None)

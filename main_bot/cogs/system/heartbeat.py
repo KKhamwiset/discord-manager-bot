@@ -4,9 +4,8 @@ Monitors Hermes heartbeat messages in a designated Discord channel.
 Changes bot status based on whether Hermes is alive.
 """
 import os
-import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from discord.ext import commands, tasks
 from discord import Game, Status
 import discord
@@ -63,7 +62,7 @@ class HeartbeatMonitor(commands.Cog):
     def cog_unload(self):
         self.monitor.cancel()
 
-    @tasks.loop(seconds=120)  # check every 2 minutes to match cron interval
+    @tasks.loop(seconds=HEARTBEAT_INTERVAL)  # check every 2 minutes to match cron interval
     async def monitor(self):
         """Check if heartbeat is still fresh."""
         if not HEARTBEAT_CHANNEL_ID:

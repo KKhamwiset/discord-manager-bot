@@ -3,7 +3,7 @@ import jwt
 import requests
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from flask import Blueprint, request, jsonify, redirect, current_app
+from flask import Blueprint, request, jsonify, current_app
 
 
 auth_bp = Blueprint('auth', __name__)

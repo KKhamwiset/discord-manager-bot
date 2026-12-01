@@ -135,24 +135,6 @@ def toggle_command():
     }), 200
 
 
-@app.route('/commands/reload', methods=['POST'])
-def reload_commands():
-    if not bot_instance or not bot_instance.loop:
-        return jsonify({"error": "Bot instance not ready"}), 503
-    try:
-        future = asyncio.run_coroutine_threadsafe(
-            bot_instance.load_disabled_commands(),
-            bot_instance.loop
-        )
-        future.result(timeout=5)
-        return jsonify({
-            "message": "Commands reloaded successfully",
-            "disabled_commands": list(getattr(bot_instance, "disabled_commands", set()))
-        }), 200
-    except Exception as e:
-        return jsonify({"error": f"Failed to reload commands: {e}"}), 500
-
-
 @app.route('/is_ready', methods=['GET'])
 def is_ready():
     ready = bot_instance.is_ready() if bot_instance else False
@@ -241,7 +223,3 @@ def get_channel_name():
     if not channel:
         return jsonify({"error": "Channel not found"}), 404
     return jsonify({"name": channel.name}), 200
-
-@app.route('/status', methods=['GET'])
-def status():
-    return jsonify({"status": "running"}), 200

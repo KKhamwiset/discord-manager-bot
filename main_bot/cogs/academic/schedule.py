@@ -7,7 +7,7 @@ from components.pagination_view import PaginationView, ExamEmbedStrategy, ClassE
 from components.schedule_components import *
 from components import kit
 from validation import resolve_members
-import re, datetime , os, asyncio
+import asyncio, os
 import requests
 from bs4 import BeautifulSoup
 
@@ -314,7 +314,7 @@ class Schedule(commands.Cog):
             help="Show the subjects list of provided user if none show self"
             )
     @validation.guild_only()
-    async def my_schedule(self, ctx: commands.Context, user_handler: discord.Member | str = None, *params: str):
+    async def my_schedule(self, ctx: commands.Context, user_handler: discord.Member | str = None):
 
         if self.db is None: return await ctx.send(embed=kit.error(description="DB Error"))
     
@@ -322,8 +322,6 @@ class Schedule(commands.Cog):
         if user_handler:
             if isinstance(user_handler, (discord.Member, discord.User)):
                 user = user_handler
-            elif not params and (':' in user_handler or '=' in user_handler):
-                params = (user_handler,) + params
             else:
                 resolved = await resolve_members(ctx, user_handler)
                 if resolved: user = resolved[0]

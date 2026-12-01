@@ -304,7 +304,7 @@ class BotInitDB(commands.Bot):
                 activity=Game(name="Mochi is sleeping~ 💤"),
                 status=discord.Status.idle
             )
-            logger.info("💤 Bot status set to sleeping before shutdown")
+            logging.info("💤 Bot status set to sleeping before shutdown")
         except Exception:
             pass
         await self.db.close()
