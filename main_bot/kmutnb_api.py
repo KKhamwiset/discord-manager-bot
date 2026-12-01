@@ -21,6 +21,7 @@ import aiohttp
 
 REQUEST_TIMEOUT_SECONDS = 15
 TOKEN_EXPIRY_SECONDS = 1700  # the API itself expires tokens around 1800s; refresh a bit early
+DEFAULT_USER_AGENT = "MochiBot/1.0"  # IIS on reg.kmutnb.ac.th returns 403 for default Python/aiohttp UA
 
 
 def _base_api_url() -> str:
@@ -80,7 +81,8 @@ class KmutnbClient:
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
+                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
+                headers={"User-Agent": DEFAULT_USER_AGENT},
             )
         return self._session
 

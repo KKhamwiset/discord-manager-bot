@@ -253,6 +253,14 @@ class ScheduleRepo(_Repo):
             )
         return _rowcount(status)
 
+    async def delete_all(self, user_id: int) -> int:
+        async with self.pool.acquire() as con:
+            status = await con.execute(
+                "DELETE FROM schedule_class WHERE user_id = $1",
+                int(user_id),
+            )
+        return _rowcount(status)
+
 
 # --------------------------------------------------------------------------
 # easycard
