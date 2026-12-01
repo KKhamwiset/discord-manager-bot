@@ -46,6 +46,49 @@ def _validate_year_semester(year: str | None, semester: str | None) -> tuple[str
         return None, None, "ภาคการศึกษาต้องเป็น `1`, `2` หรือ `3` เท่านั้น"
 
     return resolved_year, resolved_semester, None
+
+
+def _meetings_match_ocr(api_course, ocr_course) -> bool:
+    """True when every (day, start, end) meeting OCR read from the screenshot appears in the API course."""
+    api_meetings = parse_classtime(api_course.classtime)
+    if not api_meetings or not ocr_course.meetings:
+        return False
+    api_slots = {(m.day_en, m.start_time, m.end_time) for m in api_meetings}
+    ocr_slots = {(m.day_en, m.start_time, m.end_time) for m in ocr_course.meetings}
+    return ocr_slots.issubset(api_slots)
+
+
+def _match_api_course(cand, classes: list):
+    """Pick the API CourseClass matching `cand`. When OCR already read the class day/time from the
+    screenshot, refuse any API section whose day/time contradicts the screenshot (e.g. wrong term)."""
+    if not classes:
+        return None
+
+    if cand.section:
+        sec_norm = cand.section.lstrip("0")
+        sec_match = next((c for c in classes if c.sectioncode.lstrip("0") == sec_norm), None)
+        if sec_match is not None:
+            if not cand.has_schedule or _meetings_match_ocr(sec_match, cand):
+                return sec_match
+            return None
+
+    if cand.has_schedule:
+        time_matches = [c for c in classes if _meetings_match_ocr(c, cand)]
+        if len(time_matches) == 1:
+            return time_matches[0]
+        return None
+
+    if len(classes) == 1:
+        return classes[0]
+    return None
+
+
+def _alternate_semesters(guessed_semester: str) -> list[str]:
+    if guessed_semester == "1":
+        return ["2", "3"]
+    if guessed_semester == "2":
+        return ["1", "3"]
+    return ["2", "1"]
 # --------------------------------------------------
 #Cog Logic
 # --------------------------------------------------
@@ -365,6 +408,7 @@ class Schedule(commands.Cog):
                 ephemeral=True,
             )
 
+        semester_was_guessed = semester is None
         year, semester, validation_err = _validate_year_semester(year, semester)
         if validation_err:
             return await ctx.send(embed=kit.error("พารามิเตอร์ไม่ถูกต้อง", validation_err), ephemeral=True)
@@ -418,44 +462,66 @@ class Schedule(commands.Cog):
                 "🤔 ไม่พบรหัสวิชา (เลข 9 หลัก) ในภาพนี้ ลองส่งภาพที่ชัดกว่านี้ หรือใช้ `/addclass` กรอกเอง"
             )
 
-        resolved, ambiguous, not_found, api_unreachable = [], [], [], []
-        api_failed = False
-        for cand in candidates:
-            classes = None
-            if not api_failed:
+        async def _fetch_term(term_year: str, term_sem: str):
+            results: list[list | None] = []
+            failed = False
+            for cand in candidates:
+                if failed:
+                    results.append(None)
+                    continue
                 try:
-                    classes = await self._kmutnb.fetch_courses_by_code(year, semester, cand.course_code)
+                    classes = await self._kmutnb.fetch_courses_by_code(term_year, term_sem, cand.course_code)
+                    results.append(classes)
                 except Exception as e:
-                    api_failed = True
+                    failed = True
                     print(
                         f"[OCR] KMUTNB API unavailable ({type(e).__name__}: {e}) "
                         "— using OCR-parsed schedule when available",
                         flush=True,
                     )
+                    results.append(None)
+            return results, failed
 
-            if api_failed:
+        def _score_term(results: list[list | None]) -> int:
+            score = 0
+            for cand, classes in zip(candidates, results):
+                if cand.has_schedule and classes and _match_api_course(cand, classes) is not None:
+                    score += 1
+            return score
+
+        api_results, api_failed = await _fetch_term(year, semester)
+        scheduled_total = sum(1 for c in candidates if c.has_schedule)
+
+        if semester_was_guessed and not api_failed and scheduled_total > 0:
+            best_score = _score_term(api_results)
+            if best_score < scheduled_total:
+                for alt_sem in _alternate_semesters(semester):
+                    alt_results, alt_failed = await _fetch_term(year, alt_sem)
+                    if alt_failed:
+                        break
+                    alt_score = _score_term(alt_results)
+                    if alt_score > best_score:
+                        print(
+                            f"[OCR] Auto-switched term {year}/{semester} ({best_score}/{scheduled_total}) "
+                            f"-> {year}/{alt_sem} ({alt_score}/{scheduled_total})",
+                            flush=True,
+                        )
+                        semester = alt_sem
+                        api_results = alt_results
+                        best_score = alt_score
+                        if best_score == scheduled_total:
+                            break
+
+        resolved, ambiguous, not_found, api_unreachable = [], [], [], []
+        for cand, classes in zip(candidates, api_results):
+            if api_failed or classes is None:
                 if cand.has_schedule:
                     resolved.append(ResolvedCourse(cand.to_course_class(), cand.source_text, from_ocr=True))
                 else:
                     api_unreachable.append(cand)
                 continue
 
-            if not classes:
-                if cand.has_schedule:
-                    resolved.append(ResolvedCourse(cand.to_course_class(), cand.source_text, from_ocr=True))
-                else:
-                    not_found.append(cand.course_code)
-                continue
-
-            chosen_api = None
-            if cand.section:
-                chosen_api = next(
-                    (c for c in classes if c.sectioncode.lstrip("0") == cand.section.lstrip("0")),
-                    None,
-                )
-            if chosen_api is None and len(classes) == 1:
-                chosen_api = classes[0]
-
+            chosen_api = _match_api_course(cand, classes)
             if chosen_api is not None:
                 if not chosen_api.classinstructorname and cand.professor:
                     chosen_api.classinstructorname = cand.professor
@@ -466,8 +532,14 @@ class Schedule(commands.Cog):
                     resolved.append(ResolvedCourse(chosen_api, cand.source_text, from_ocr=True))
                 else:
                     api_unreachable.append(cand)
-            else:
+            elif cand.has_schedule:
+                # API had no section matching the screenshot's day/time (e.g. different term):
+                # keep the screenshot's schedule instead of overwriting it with wrong-term data.
+                resolved.append(ResolvedCourse(cand.to_course_class(), cand.source_text, from_ocr=True))
+            elif classes:
                 ambiguous.append(AmbiguousCourse(cand.course_code, classes, cand.source_text))
+            else:
+                not_found.append(cand.course_code)
 
         if resolved or ambiguous:
             embed = build_ocr_review_embed(resolved, ambiguous, not_found, unmatched_text=False)

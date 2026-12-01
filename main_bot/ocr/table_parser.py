@@ -55,7 +55,7 @@ _DAY_TOKEN_MAP = {
 _CLASS_TIME_RE = re.compile(
     r"(?:(?P<sec_prefix>[SLsl5])\.?\s*(?P<sec_num>\d{1,2})\s+)?"
     r"(?P<day>พฤ\.?|อา\.?|[จอพศคส]\.?)\s*"
-    r"(?P<sh>\d{1,2})[:.](?P<sm>\d{2})\s*[-–]\s*(?P<eh>\d{1,2})[:.](?P<em>\d{2})"
+    r"(?P<sh>\d{1,2})[:.\-](?P<sm>\d{2})\s*[-–]\s*(?P<eh>\d{1,2})[:.\-](?P<em>\d{2})"
 )
 
 # Room codes like 75-1203, 72-401, 46-B503, 81-415/1, B1-201.
@@ -267,6 +267,8 @@ def parse_schedule_table(lines: List[OcrLine], min_confidence: float = 0.3) -> L
     header_cols = _detect_header_columns(header_boxes)
     exam_cutoff_x = header_cols.get("exam_x")
     credit_col_x = header_cols.get("credit_or_prof_x")
+    time_col_x = header_cols.get("time_x")
+    room_col_x = header_cols.get("room_x")
 
     # 2. Group lines into rows bounded by consecutive course-code anchors.
     courses: List[ParsedCourse] = []
@@ -284,7 +286,7 @@ def parse_schedule_table(lines: List[OcrLine], min_confidence: float = 0.3) -> L
         ]
         row_boxes.sort(key=lambda lb: (lb.x_min, lb.y_center))
 
-        course = _parse_row(code, anchor_lb, row_boxes, exam_cutoff_x, credit_col_x)
+        course = _parse_row(code, anchor_lb, row_boxes, exam_cutoff_x, credit_col_x, time_col_x, room_col_x)
         courses.append(course)
 
     return courses
@@ -296,6 +298,8 @@ def _parse_row(
     row_boxes: List[_LineBox],
     exam_cutoff_x: Optional[float],
     credit_col_x: Optional[float],
+    time_col_x: Optional[float] = None,
+    room_col_x: Optional[float] = None,
 ) -> ParsedCourse:
     section_digits: Optional[str] = None
     section_label: str = ""
@@ -323,7 +327,11 @@ def _parse_row(
     anchor_width = max(anchor_lb.x_max - anchor_lb.x_min, 40.0)
     col_margin = max(10.0, anchor_lb.height * 0.8)
     row_credit_x = credit_col_x
-    time_x_min: Optional[float] = None
+    time_x_min: Optional[float] = time_col_x
+    right_of_prof_x: Optional[float] = min(
+        (x for x in (time_col_x, room_col_x) if x is not None),
+        default=None,
+    )
 
     # Pass A: classify structured cells (exam, class time, room, credit/professor, section).
     remaining: List[_LineBox] = []
@@ -394,12 +402,18 @@ def _parse_row(
         remaining.append(lb)
 
     # Pass B: classify remaining cells into professor vs subject name (Thai/English).
+    prof_upper_x = min(
+        (x for x in (time_x_min, right_of_prof_x) if x is not None),
+        default=None,
+    )
     for lb in remaining:
         text = lb.line.text.strip()
+        # Never let cells in the class-time or room columns leak into professor/subject names.
+        if prof_upper_x is not None and lb.x_min >= prof_upper_x - col_margin:
+            continue
         is_prof = bool(_PROF_TITLE_RE.match(text))
         if not is_prof and row_credit_x is not None and lb.x_min >= row_credit_x - col_margin:
-            if time_x_min is None or lb.x_min < time_x_min - col_margin:
-                is_prof = True
+            is_prof = True
 
         if is_prof:
             cleaned = _clean_professor(text)

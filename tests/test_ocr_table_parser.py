@@ -349,3 +349,86 @@ async def test_ocr_review_view_reports_db_write_failure_cleanly():
     assert "เพิ่มแล้ว 1 วิชา" in content
     assert "บันทึกไม่สำเร็จ (1 วิชา)" in content
     assert courses[1].course_code in content
+
+
+def test_parse_hyphen_time_separator_and_column_boundary():
+    lines = [
+        _line(18, 10, 57, 24, "รหัสวิชา"),
+        _line(415, 12, 518, 23, "หน่วยกิตอาจารย์ผู้สอน"),
+        _line(689, 10, 745, 24, "วันเวลาเรียน"),
+        _line(769, 9, 794, 25, "ห้อง"),
+        _line(5, 96, 60, 112, "080303103"),
+        _line(87, 97, 105, 110, "S.4"),
+        _line(123, 98, 263, 109, "จิตวิทยาเพื่อความสุขในการดำรงชีวิต"),
+        _line(416, 99, 576, 110, "3(3-0-6) อาจารย์ ดร.ภราดี บุตรศักดิ์ศรี"),
+        _line(690, 99, 759, 110, "S.4 ศ.09:00-12-00"),
+        _line(770, 99, 807, 110, "46-B503"),
+    ]
+    courses = parse_schedule_table(lines)
+    assert len(courses) == 1
+    c = courses[0]
+    assert c.professor == "อาจารย์ ดร.ภราดี บุตรศักดิ์ศรี"
+    assert len(c.meetings) == 1
+    assert (c.meetings[0].day_en, c.meetings[0].start_time, c.meetings[0].end_time, c.meetings[0].room) == (
+        "Fri", "09:00", "12:00", "46-B503"
+    )
+
+
+@pytest.mark.asyncio
+async def test_add_class_image_auto_switches_semester_when_guessed_term_mismatches():
+    from kmutnb_api import CourseClass
+
+    bot = MagicMock()
+    bot.db.schedules = MagicMock()
+    cog = Schedule(bot)
+
+    fake_engine = MagicMock()
+    fake_engine.read_bytes.return_value = _sample_reg_table_lines()
+    cog._ocr_engine = fake_engine
+
+    def _cc(code, sec, name, classtime):
+        return CourseClass(
+            classid=1, coursecode=code, coursename=name, sectioncode=sec,
+            totalseat=50, enrollseat=10, classstatusdes="", classinstructorname="",
+            classtime=classtime, classexam="", courseunit="", campusname="", levelname="", raw={},
+        )
+
+    # Semester 1 has conflicting times (Mon 17:00-20:00, Wed 09:00-12:00); Semester 2 matches all 4
+    async def fake_fetch(year, sem, code):
+        if sem == "1":
+            return {
+                "040613113": [],
+                "080203908": [_cc("080203908", "2", "WRONG TERM", "S.2 จ. 17:00-20:00<br>ห้อง 31-1102B")],
+                "080303103": [_cc("080303103", "4", "PSYCH", "S.4 ศ. 09:00-12:00<br>ห้อง 31-1103B")],
+                "080303601": [_cc("080303601", "3", "WRONG TERM", "S.3 พ. 09:00-12:00<br>ห้อง 31-1104B")],
+            }[code]
+        return {
+            "040613113": [_cc("040613113", "1", "RESEARCH", "S.1 อ. 09:00-12:00<br>ห้อง 75-1203")],
+            "080203908": [_cc("080203908", "2", "QUALITY LIFE", "S.2 พ. 13:00-16:00<br>ห้อง 72-401")],
+            "080303103": [_cc("080303103", "4", "PSYCH", "S.4 ศ. 09:00-12:00<br>ห้อง 46-B503")],
+            "080303601": [_cc("080303601", "3", "HUMAN REL", "S.3 ศ. 13:00-16:00<br>ห้อง 78-313")],
+        }[code]
+
+    cog._kmutnb.fetch_courses_by_code = AsyncMock(side_effect=fake_fetch)
+
+    ctx = MagicMock()
+    ctx.author = SimpleNamespace(id=42, __str__=lambda self: "tester#0001")
+    ctx.defer = AsyncMock()
+    ctx.send = AsyncMock()
+
+    attachment = MagicMock(content_type="image/png", filename="t.png", size=1024)
+    attachment.read = AsyncMock(return_value=b"fake")
+
+    # Omit semester -> guesses semester "1", auto-switches to semester "2"
+    await cog.add_class_image.callback(cog, ctx, attachment, year="2569", semester=None)
+
+    view = ctx.send.call_args.kwargs["view"]
+    assert len(view.resolved) == 4
+    rooms = {r.course.coursecode: parse_classtime(r.course.classtime)[0].room for r in view.resolved}
+    assert rooms == {
+        "040613113": "75-1203",
+        "080203908": "72-401",
+        "080303103": "46-B503",
+        "080303601": "78-313",
+    }
+    assert all(not r.from_ocr for r in view.resolved)
