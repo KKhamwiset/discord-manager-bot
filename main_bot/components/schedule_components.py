@@ -58,16 +58,19 @@ async def generate_options(db, guild_id, user_id):
         if not subjects_list: continue
         
         day_th = DAY_EN_TO_TH.get(date_key, date_key)
-        
-        for sub in subjects_list:
+
+        for idx, sub in enumerate(subjects_list):
             name = sub.get("name")
             room = sub.get("room", "ไม่ระบุ")
-            value_id = f"{date_key}-{name}"
-            
+            # Index into the day's list, not the name: two classes with the same name on
+            # the same day (e.g. lecture + lab) would otherwise produce the same option
+            # value, which Discord rejects as a duplicate.
+            value_id = f"{date_key}-{idx}"
+
             options.append(discord.SelectOption(
-                label=name[:100], 
+                label=name[:100],
                 description=f"{day_th} - ห้อง {room}",
-                value=value_id[:100],
+                value=value_id,
                 emoji="📚"
             ))
     return options
@@ -281,21 +284,22 @@ class BaseSubjectSelect(ui.Select):
         if not doc:
             return None, None, None, None , None
         try:
-            day_key, subject_name_query = selected_value.split('-', 1)
+            day_key, idx_str = selected_value.split('-', 1)
+            idx = int(idx_str)
         except ValueError:
             return None, None, None, None , None
-        
+
         subjects = doc.get(day_key, [])
-        for sub in subjects:
-            if sub.get("name", "").strip() == subject_name_query.strip():
-                return (
-                    sub.get("name"),
-                    day_key,
-                    sub.get("time", "00:00"),
-                    sub.get("room", "ไม่ระบุ"),
-                    sub.get("professor", "ไม่ระบุ")
-                )
-                
+        if 0 <= idx < len(subjects):
+            sub = subjects[idx]
+            return (
+                sub.get("name"),
+                day_key,
+                sub.get("time", "00:00"),
+                sub.get("room", "ไม่ระบุ"),
+                sub.get("professor", "ไม่ระบุ")
+            )
+
         return None, None, None, None , None
 
 class DaySelect(ui.Select):
