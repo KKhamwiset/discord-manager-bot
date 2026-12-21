@@ -86,12 +86,15 @@ class ClassEmbedStrategy(ScheduleEmbedStrategy):
                 n = sub.get("name", "???")
                 r = sub.get("room", "")
                 p = sub.get("professor", "-")
-                
+                s = sub.get("section", "")
+
+                sec_txt = f"**{s}** | " if s else ""
                 room_txt = f"**{r}**" if r and r != "ไม่ระบุ" else ""
                 prof_txt = f"**{p}**" if p and p != "ไม่ระบุ" else ""
-                lines.append(f"` ⏰ {t} ` **{n}**\n╚ {room_txt} | 👨‍🏫 {prof_txt}\n")
+                lines.append(f"` ⏰ {t} ` **{n}**\n╚ {sec_txt}{room_txt} | 👨‍🏫 {prof_txt}\n")
 
-            embed.add_field(name=f"🗓️ {day_name}", value="\n".join(lines) if lines else "ไม่มีเรียน", inline=False)
+            # Discord rejects the whole embed if a field is over 1024 characters
+            embed.add_field(name=f"🗓️ {day_name}", value="\n".join(lines)[:1024] if lines else "ไม่มีเรียน", inline=False)
 
         return embed
 

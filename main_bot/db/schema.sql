@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS schedule_class (
     room       TEXT   NOT NULL DEFAULT 'ไม่ระบุ',
     professor  TEXT   NOT NULL DEFAULT 'ไม่ระบุ'
 );
+-- Section of this meeting: 'S.1' lecture, 'L.1' lab, '' unknown. Added after the table
+-- shipped, so it is an ALTER that existing databases pick up on the next bot start.
+ALTER TABLE schedule_class ADD COLUMN IF NOT EXISTS section TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS schedule_class_user_idx ON schedule_class (user_id);
 
 -- (was `easycard`: one doc per guild with an `easycards` array)

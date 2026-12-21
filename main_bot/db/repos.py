@@ -200,11 +200,14 @@ class StudentRepo(_Repo):
 # --------------------------------------------------------------------------
 class ScheduleRepo(_Repo):
     async def get(self, user_id: int) -> dict[str, list[dict[str, str]]] | None:
-        """{"Mon": [{"name","time","room","professor"}, ...], ...} with only non-empty days,
-        or None if the user has no classes at all."""
+        """{"Mon": [{"name","time","room","professor","section"}, ...], ...} with only non-empty
+        days, or None if the user has no classes at all. `section` is "" when unknown."""
         async with self.pool.acquire() as con:
             rows = await con.fetch(
-                "SELECT day, name, time_range, room, professor FROM schedule_class WHERE user_id = $1 ORDER BY id",
+                """
+                SELECT day, name, time_range, room, professor, section
+                FROM schedule_class WHERE user_id = $1 ORDER BY id
+                """,
                 int(user_id),
             )
         if not rows:
@@ -212,44 +215,51 @@ class ScheduleRepo(_Repo):
         by_day: dict[str, list[dict[str, str]]] = {}
         for r in rows:
             by_day.setdefault(r["day"], []).append(
-                {"name": r["name"], "time": r["time_range"], "room": r["room"], "professor": r["professor"]}
+                {"name": r["name"], "time": r["time_range"], "room": r["room"],
+                 "professor": r["professor"], "section": r["section"]}
             )
         return by_day
 
-    async def add(self, user_id: int, day: str, name: str, time: str, room: str, professor: str) -> None:
+    async def add(self, user_id: int, day: str, name: str, time: str, room: str, professor: str,
+                  section: str = "") -> None:
         async with self.pool.acquire() as con:
             await con.execute(
                 """
-                INSERT INTO schedule_class (user_id, day, name, time_range, room, professor)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                INSERT INTO schedule_class (user_id, day, name, time_range, room, professor, section)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 """,
-                int(user_id), day, name, time, room, professor,
+                int(user_id), day, name, time, room, professor, section,
             )
 
-    async def update(self, user_id: int, day: str, old_name: str,
-                     name: str, time: str, room: str, professor: str) -> bool:
-        """Edit the first class on `day` called `old_name`."""
+    # A lab course meets twice on one day under the same name, room and professor (S.1 then
+    # L.1), so update and delete also need the time to hit the right one.
+    async def update(self, user_id: int, day: str, old_name: str, old_time: str,
+                     name: str, time: str, room: str, professor: str, section: str) -> bool:
+        """Edit the class on `day` called `old_name` at `old_time`."""
         async with self.pool.acquire() as con:
             status = await con.execute(
                 """
-                UPDATE schedule_class SET name = $4, time_range = $5, room = $6, professor = $7
+                UPDATE schedule_class
+                SET name = $5, time_range = $6, room = $7, professor = $8, section = $9
                 WHERE id = (
                     SELECT id FROM schedule_class
-                    WHERE user_id = $1 AND day = $2 AND name = $3 ORDER BY id LIMIT 1
+                    WHERE user_id = $1 AND day = $2 AND name = $3 AND time_range = $4
+                    ORDER BY id LIMIT 1
                 )
                 """,
-                int(user_id), day, old_name, name, time, room, professor,
+                int(user_id), day, old_name, old_time, name, time, room, professor, section,
             )
         return _rowcount(status) > 0
 
-    async def delete(self, user_id: int, day: str, name: str, room: str, professor: str) -> int:
+    async def delete(self, user_id: int, day: str, name: str, time: str, room: str, professor: str) -> int:
         async with self.pool.acquire() as con:
             status = await con.execute(
                 """
                 DELETE FROM schedule_class
-                WHERE user_id = $1 AND day = $2 AND name = $3 AND room = $4 AND professor = $5
+                WHERE user_id = $1 AND day = $2 AND name = $3 AND time_range = $4
+                  AND room = $5 AND professor = $6
                 """,
-                int(user_id), day, name, room, professor,
+                int(user_id), day, name, time, room, professor,
             )
         return _rowcount(status)
 

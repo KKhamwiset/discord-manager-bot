@@ -86,7 +86,7 @@ async def test_guild_config_lifecycle(db):
 async def test_schedule_crud(db):
     s = db.schedules
     assert await s.get(7) is None
-    await s.add(7, "Mon", "CS101 Intro", "09:00-12:00", "72-405", "Dr A")
+    await s.add(7, "Mon", "CS101 Intro", "09:00-12:00", "72-405", "Dr A", "S.1")
     await s.add(7, "Mon", "CS102 Data", "13:00-15:00", "72-406", "Dr B")
     await s.add(7, "Wed", "CS101 Intro", "09:00-12:00", "72-405", "Dr A")
     await s.add(8, "Mon", "Other user", "09:00-10:00", "-", "-")
@@ -95,18 +95,45 @@ async def test_schedule_crud(db):
     assert list(got) == ["Mon", "Wed"]
     assert [c["name"] for c in got["Mon"]] == ["CS101 Intro", "CS102 Data"]
     assert got["Mon"][0] == {
-        "name": "CS101 Intro", "time": "09:00-12:00", "room": "72-405", "professor": "Dr A"
+        "name": "CS101 Intro", "time": "09:00-12:00", "room": "72-405", "professor": "Dr A", "section": "S.1"
     }
+    assert got["Mon"][1]["section"] == ""  # not given
 
-    assert await s.update(7, "Mon", "CS101 Intro", "CS101 Renamed", "10:00-12:00", "1-111", "Dr Z") is True
-    assert await s.update(7, "Mon", "nope", "x", "x", "x", "x") is False
+    assert await s.update(7, "Mon", "CS101 Intro", "09:00-12:00",
+                          "CS101 Renamed", "10:00-12:00", "1-111", "Dr Z", "S.2") is True
+    assert await s.update(7, "Mon", "nope", "09:00-12:00", "x", "x", "x", "x", "x") is False
     got = await s.get(7)
-    assert got["Mon"][0]["name"] == "CS101 Renamed"
+    assert (got["Mon"][0]["name"], got["Mon"][0]["section"]) == ("CS101 Renamed", "S.2")
     assert got["Wed"][0]["name"] == "CS101 Intro"  # other day untouched
 
-    assert await s.delete(7, "Mon", "CS102 Data", "72-406", "Dr B") == 1
-    assert await s.delete(7, "Mon", "CS102 Data", "72-406", "Dr B") == 0
+    assert await s.delete(7, "Mon", "CS102 Data", "13:00-15:00", "72-406", "Dr B") == 1
+    assert await s.delete(7, "Mon", "CS102 Data", "13:00-15:00", "72-406", "Dr B") == 0
     assert (await s.get(8))["Mon"][0]["name"] == "Other user"
+
+
+@pytest.mark.asyncio
+async def test_lecture_and_lab_on_one_day_are_edited_and_deleted_separately(db):
+    s = db.schedules
+    name = "040613201 COMPUTER PROGRAMMING I"
+    await s.add(7, "Wed", name, "08:30-10:30", "78-621", "Dr A", "S.1")
+    await s.add(7, "Wed", name, "10:30-12:30", "78-621", "Dr A", "L.1")
+
+    assert await s.update(7, "Wed", name, "10:30-12:30", name, "10:30-12:30", "78-621", "Dr A", "L.2") is True
+    assert [c["section"] for c in (await s.get(7))["Wed"]] == ["S.1", "L.2"]
+
+    assert await s.delete(7, "Wed", name, "08:30-10:30", "78-621", "Dr A") == 1
+    assert [c["section"] for c in (await s.get(7))["Wed"]] == ["L.2"]
+
+
+@pytest.mark.asyncio
+async def test_existing_table_gains_section_column_and_keeps_its_rows(db):
+    await db.schedules.add(7, "Mon", "Old class", "09:00-12:00", "72-405", "Dr A")
+    async with db.pool.acquire() as con:
+        await con.execute("ALTER TABLE schedule_class DROP COLUMN section")  # as shipped before
+    await db.apply_schema()
+    assert (await db.schedules.get(7))["Mon"] == [
+        {"name": "Old class", "time": "09:00-12:00", "room": "72-405", "professor": "Dr A", "section": ""}
+    ]
 
 
 @pytest.mark.asyncio

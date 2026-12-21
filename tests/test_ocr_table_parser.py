@@ -19,12 +19,17 @@ from ocr.engine import OcrLine  # noqa: E402
 from ocr.table_parser import parse_schedule_table  # noqa: E402
 from ocr.class_schedule_parser import parse_classtime  # noqa: E402
 from components.schedule_components import (  # noqa: E402
+    AddClassModal,
     ConfirmDeleteAllView,
     DelClassView,
+    OcrFallbackView,
     OcrReviewView,
     ResolvedCourse,
+    _clean_section,
     build_ocr_review_embed,
     delSubjectSelect,
+    editSubjectSelect,
+    generate_options,
     write_course_to_schedule,
 )
 from cogs.academic.schedule import Schedule, _validate_year_semester, MAX_OCR_IMAGE_BYTES  # noqa: E402
@@ -220,13 +225,128 @@ async def test_add_class_image_logs_ocr_and_resolves_from_ocr_when_api_403(capsy
     assert "อ่านจากภาพตารางโดยตรง" in embed.description
 
     # Writing one OCR course saves room 46-B503 cleanly
-    added, skipped = await write_course_to_schedule(bot.db.schedules, 42, view.resolved[2].course)
-    assert (added, skipped) == (1, 0)
+    assert await write_course_to_schedule(bot.db.schedules, 42, view.resolved[2].course) == (1, 0, 0)
     bot.db.schedules.add.assert_awaited_once()
     args = bot.db.schedules.add.call_args.args
     assert args[1] == "Fri"
     assert args[3] == "09:00-12:00"
     assert args[4] == "46-B503"
+    assert args[6] == "S.4"
+
+
+LAB = "040613201 COMPUTER PROGRAMMING I"
+
+
+def _lab_course():
+    """A lab course as the Reg API returns it: lecture and lab back to back, one name and room."""
+    from kmutnb_api import CourseClass
+    return CourseClass.from_raw({
+        "coursecode": "040613201", "coursename": "COMPUTER PROGRAMMING I", "sectioncode": "1",
+        "classtime": "S.1 พ. 08:30-10:30<br>  ห้อง 78-621<br>L.1 พ. 10:30-12:30<br>  ห้อง 78-621",
+    })
+
+
+def _schedule_db(**days):
+    return MagicMock(get=AsyncMock(return_value=days or None), add=AsyncMock(), update=AsyncMock(), delete=AsyncMock())
+
+
+@pytest.mark.asyncio
+async def test_import_saves_each_meetings_own_section():
+    db = _schedule_db()
+    assert await write_course_to_schedule(db, 42, _lab_course()) == (2, 0, 0)
+    assert [(c.args[3], c.args[6]) for c in db.add.await_args_list] == [("08:30-10:30", "S.1"), ("10:30-12:30", "L.1")]
+
+
+@pytest.mark.asyncio
+async def test_import_leaves_section_blank_when_ocr_could_not_read_one():
+    lines = [_line(5, 30, 60, 46, "040613113"), _line(120, 30, 250, 44, "วิชาทดสอบ"),
+             _line(690, 30, 760, 44, "อ.09:00-12:00")]
+    db = _schedule_db()
+    assert await write_course_to_schedule(db, 42, parse_schedule_table(lines)[0].to_course_class()) == (1, 0, 0)
+    assert db.add.await_args.args[6] == ""
+
+
+@pytest.mark.asyncio
+async def test_reimport_fills_missing_section_without_duplicating_or_overwriting():
+    # Saved before sections existed, under the Thai name OCR read off the screenshot
+    thai = "040613201 การเขียนโปรแกรมคอมพิวเตอร์ 1"
+    db = _schedule_db(Wed=[
+        {"name": thai, "time": "08:30-10:30", "room": "78-621", "professor": "Dr A", "section": ""},
+        {"name": thai, "time": "10:30-12:30", "room": "78-621", "professor": "Dr A", "section": "L.9"},
+    ])
+    assert await write_course_to_schedule(db, 42, _lab_course()) == (0, 1, 1)
+    db.add.assert_not_awaited()
+    db.update.assert_awaited_once_with(
+        42, "Wed", thai, "08:30-10:30", thai, "08:30-10:30", "78-621", "Dr A", "S.1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_editing_or_deleting_the_lab_targets_the_lab_not_the_lecture():
+    row = {"name": LAB, "room": "78-621", "professor": "อาจารย์ ดร.ชื่อยาวมาก " * 10}
+    db = _schedule_db(Wed=[{**row, "time": "08:30-10:30", "section": "S.1"},
+                           {**row, "time": "10:30-12:30", "section": "L.1"}])
+    author = SimpleNamespace(id=42, guild=SimpleNamespace(id=1))
+    options = await generate_options(db, 1, 42)
+    assert [o.description for o in options] == ["พุธ S.1 08:30-10:30 - ห้อง 78-621", "พุธ L.1 10:30-12:30 - ห้อง 78-621"]
+
+    def pick(select_cls):
+        select = select_cls(db, author, options)
+        select._values = [options[1].value]
+        inter = MagicMock(user=author)
+        inter.response.send_modal = AsyncMock()
+        inter.response.send_message = AsyncMock()
+        inter.response.edit_message = AsyncMock()
+        inter.message.edit = AsyncMock()
+        return select, inter
+
+    select, inter = pick(editSubjectSelect)
+    await select.callback(inter)
+    modal = inter.response.send_modal.await_args.args[0]
+    assert len(modal.children) == 5  # Discord's limit
+    assert modal.section_input.default == "L.1"
+    assert len(modal.prof_input.default) <= modal.prof_input.max_length
+    for item in modal.children:
+        item._value = item.default
+    modal.section_input._value = "l2"
+    await modal.on_submit(inter)
+    args = db.update.await_args.args
+    assert (args[3], args[8]) == ("10:30-12:30", "L.2")
+
+    select, inter = pick(delSubjectSelect)
+    await select.callback(inter)
+    confirm_view = inter.response.send_message.await_args.kwargs["view"]
+    await confirm_view.confirm.callback(inter)
+    assert db.delete.await_args.args[3] == "10:30-12:30"
+
+
+@pytest.mark.parametrize("typed, saved", [
+    ("1", "S.1"), ("s1", "S.1"), ("S.12", "S.12"), (" l. 3 ", "L.3"), ("", ""), ("-", ""), ("ภาคค่ำ", "ภาคค่ำ"),
+])
+def test_clean_section(typed, saved):
+    assert _clean_section(typed) == saved
+
+
+@pytest.mark.asyncio
+async def test_manual_add_after_unreadable_screenshot_keeps_the_section_ocr_read():
+    author = SimpleNamespace(id=42)
+    db = _schedule_db()
+    cand = parse_schedule_table([_line(10, 10, 120, 26, "040613113 S.2")])[0]
+    day_select = OcrFallbackView(author, db, [cand]).children[0]
+    day_select._values = ["จันทร์"]
+    inter = MagicMock(user=author)
+    inter.response.send_modal = AsyncMock()
+    inter.response.send_message = AsyncMock()
+    inter.message.edit = AsyncMock()
+    await day_select.callback(inter)
+    modal = inter.response.send_modal.await_args.args[0]
+    assert isinstance(modal, AddClassModal) and len(modal.children) == 5
+    assert (modal.subject_input.default, modal.section_input.default) == ("040613113", "S.2")
+
+    for item, value in zip(modal.children, ("09:00-12:00", "040613113", "72-405", "-", "S.2")):
+        item._value = value
+    await modal.on_submit(inter)
+    db.add.assert_awaited_once_with(42, "Mon", "040613113", "09:00-12:00", "72-405", "-", "S.2")
 
 
 def test_validate_year_semester():

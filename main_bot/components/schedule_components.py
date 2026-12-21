@@ -41,8 +41,17 @@ async def _validate_time_room(interaction: discord.Interaction, time: str, room:
     return time, room_final
 
 
+def _clean_section(raw: str) -> str:
+    """'1', 's1' and 'S.1' all become 'S.1' (labs 'L.1'); blank or '-' means no section."""
+    section = raw.strip().upper()
+    match = re.fullmatch(r"([SL]?)\.?\s*(\d+)", section)
+    if match:
+        return f"{match[1] or 'S'}.{match[2]}"
+    return "" if section == "-" else section
+
+
 async def get_user_schedule(db_collection, guild_id: int, user_id: int):
-    # `db_collection` is the ScheduleRepo. Returns {"Mon": [{name,time,room,professor}, ...], ...}
+    # `db_collection` is the ScheduleRepo. Returns {"Mon": [{name,time,room,professor,section}, ...], ...}
     # (only days that have classes) or None when the user has no classes. `guild_id` is kept in
     # the signature for the existing call sites but schedules are not scoped per-guild.
     return await db_collection.get(user_id)
@@ -62,6 +71,8 @@ async def generate_options(db, guild_id, user_id):
         for idx, sub in enumerate(subjects_list):
             name = sub.get("name")
             room = sub.get("room", "ไม่ระบุ")
+            # A lecture and its lab share name, day and room; section and time tell them apart.
+            when = " ".join(p for p in (day_th, sub.get("section"), sub.get("time")) if p)
             # Index into the day's list, not the name: two classes with the same name on
             # the same day (e.g. lecture + lab) would otherwise produce the same option
             # value, which Discord rejects as a duplicate.
@@ -69,7 +80,7 @@ async def generate_options(db, guild_id, user_id):
 
             options.append(discord.SelectOption(
                 label=name[:100],
-                description=f"{day_th} - ห้อง {room}",
+                description=f"{when} - ห้อง {room}"[:100],
                 value=value_id,
                 emoji="📚"
             ))
@@ -99,8 +110,9 @@ async def _regenerate_view(db_collection, user, original_msg, SelectorClass):
     except discord.HTTPException:
         pass
 
-def class_card(title: str, subject: str, day_th: str, time: str, room: str, prof: str) -> discord.Embed:
-    embed = kit.success(title, f"**{subject}**")
+def class_card(title: str, subject: str, day_th: str, time: str, room: str, prof: str,
+               section: str) -> discord.Embed:
+    embed = kit.success(title, f"**{subject}** {section}".strip())
     embed.add_field(name="🗓️ วัน", value=day_th, inline=True)
     embed.add_field(name="⏰ เวลา", value=f"`{time}`", inline=True)
     embed.add_field(name="📍 ห้อง", value=f"`{room}`", inline=True)
@@ -108,9 +120,19 @@ def class_card(title: str, subject: str, day_th: str, time: str, room: str, prof
     return embed
 
 
+def _section_input(default: str) -> ui.TextInput:
+    return ui.TextInput(
+        label="ตอนเรียน (หากไม่มีให้เว้นว่าง)",
+        placeholder="S.1",
+        required=False,
+        max_length=10,
+        default=default[:10] or None,
+    )
+
+
 class EditInfoModal(ui.Modal,title="แก้ไขข้อมูลรายวิชา"):
     
-    def __init__(self,db_collection,time_,subject_,room_,date_,prof_,original_msg):
+    def __init__(self,db_collection,time_,subject_,room_,date_,prof_,section_,original_msg):
         super().__init__()
         self.db_collection = db_collection
         self.time = time_
@@ -145,9 +167,11 @@ class EditInfoModal(ui.Modal,title="แก้ไขข้อมูลราย�
             label="อาจารย์ (หากไม่มีให้ใส่ -)", 
             placeholder="Prof. John Doe", 
             required=True,
-            max_length=50,
+            # Imported classes can list several instructors, well past 50 characters
+            max_length=max(50, len(self.prof)),
             default=self.prof
         )
+        self.section_input = _section_input(section_)
         
         self.time_input = time_input
         self.subject_input = subject_input
@@ -158,6 +182,7 @@ class EditInfoModal(ui.Modal,title="แก้ไขข้อมูลราย�
         self.add_item(self.subject_input)
         self.add_item(self.room_input)
         self.add_item(self.prof_input)
+        self.add_item(self.section_input)
 
     async def on_submit(self, interaction: discord.Interaction):
         time = self.time_input.value.strip()
@@ -171,10 +196,12 @@ class EditInfoModal(ui.Modal,title="แก้ไขข้อมูลราย�
         time, room_final = validation_result
 
         prof = self.prof_input.value.strip()
+        section = _clean_section(self.section_input.value)
 
         try:
             await self.db_collection.update(
-                interaction.user.id, self.date, self.subject, subject, time, room_final, prof
+                interaction.user.id, self.date, self.subject, self.time,
+                subject, time, room_final, prof, section
             )
         except Exception as exc:
             print(f"[SCHEDULE] Failed to update class: {type(exc).__name__}: {exc}", flush=True)
@@ -185,7 +212,7 @@ class EditInfoModal(ui.Modal,title="แก้ไขข้อมูลราย�
             return
 
         await interaction.response.send_message(
-            embed=class_card("แก้ไขวิชาแล้ว", subject, DAY_EN_TO_TH.get(self.date), time, room_final, prof),
+            embed=class_card("แก้ไขวิชาแล้ว", subject, DAY_EN_TO_TH.get(self.date), time, room_final, prof, section),
             ephemeral=True
         )
         await _regenerate_view(self.db_collection, interaction.user, self.original_msg, editSubjectSelect)
@@ -200,6 +227,7 @@ class AddClassModal(ui.Modal, title="เพิ่มวิชาในตาร�
         prefill_subject: str = "",
         prefill_room: str = "",
         prefill_prof: str = "",
+        prefill_section: str = "",
     ):
         super().__init__()
         self.db_collection = db_collection
@@ -232,7 +260,8 @@ class AddClassModal(ui.Modal, title="เพิ่มวิชาในตาร�
             max_length=50,
             default=prefill_prof[:50] if prefill_prof else None,
         )
-        for item in (self.time_input, self.subject_input, self.room_input, self.prof_input):
+        self.section_input = _section_input(prefill_section)
+        for item in (self.time_input, self.subject_input, self.room_input, self.prof_input, self.section_input):
             self.add_item(item)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -246,6 +275,7 @@ class AddClassModal(ui.Modal, title="เพิ่มวิชาในตาร�
         subject = re.sub(r"\s+", " ", subject_raw.strip())
         room = self.room_input.value.strip()
         prof = self.prof_input.value.strip()
+        section = _clean_section(self.section_input.value)
 
         validation_result = await _validate_time_room(interaction, time, room)
         if validation_result is None:
@@ -254,7 +284,7 @@ class AddClassModal(ui.Modal, title="เพิ่มวิชาในตาร�
         
         try:
             await self.db_collection.add(
-                interaction.user.id, day_en, subject, time, room_final, prof
+                interaction.user.id, day_en, subject, time, room_final, prof, section
             )
         except Exception as exc:
             print(f"[SCHEDULE] Failed to add class: {type(exc).__name__}: {exc}", flush=True)
@@ -265,7 +295,7 @@ class AddClassModal(ui.Modal, title="เพิ่มวิชาในตาร�
             return
 
         await interaction.response.send_message(
-            embed=class_card("บันทึกวิชาแล้ว", subject, self.selected_day_th, time, room_final, prof),
+            embed=class_card("บันทึกวิชาแล้ว", subject, self.selected_day_th, time, room_final, prof, section),
             ephemeral=True
         )
 
@@ -282,12 +312,12 @@ class BaseSubjectSelect(ui.Select):
     async def _find_subject_data(self, selected_value: str):
         doc = await get_user_schedule(self.db_collection, self.author.guild.id, self.author.id)
         if not doc:
-            return None, None, None, None , None
+            return (None,) * 6
         try:
             day_key, idx_str = selected_value.split('-', 1)
             idx = int(idx_str)
         except ValueError:
-            return None, None, None, None , None
+            return (None,) * 6
 
         subjects = doc.get(day_key, [])
         if 0 <= idx < len(subjects):
@@ -297,10 +327,11 @@ class BaseSubjectSelect(ui.Select):
                 day_key,
                 sub.get("time", "00:00"),
                 sub.get("room", "ไม่ระบุ"),
-                sub.get("professor", "ไม่ระบุ")
+                sub.get("professor", "ไม่ระบุ"),
+                sub.get("section", "")
             )
 
-        return None, None, None, None , None
+        return (None,) * 6
 
 class DaySelect(ui.Select):
     def __init__(self, db):
@@ -339,11 +370,13 @@ class OcrPrefillDaySelect(ui.Select):
         prefill_subject: str,
         prefill_room: str = "",
         prefill_prof: str = "",
+        prefill_section: str = "",
     ):
         self.db_collection = db_collection
         self.prefill_subject = prefill_subject
         self.prefill_room = prefill_room
         self.prefill_prof = prefill_prof
+        self.prefill_section = prefill_section
         options = [discord.SelectOption(label=th, value=th, emoji="🗓️") for th, en in DAYS_TH_EN]
         super().__init__(
             placeholder=f"{prefill_subject[:70]}: เลือกวันเรียน..."[:150],
@@ -357,6 +390,7 @@ class OcrPrefillDaySelect(ui.Select):
             prefill_subject=self.prefill_subject,
             prefill_room=self.prefill_room,
             prefill_prof=self.prefill_prof,
+            prefill_section=self.prefill_section,
         )
         await interaction.response.send_modal(modal)
         self.placeholder = f"{self.prefill_subject[:60]}: {self.values[0]} ✅ (กรอกเวลา/ห้องในฟอร์มที่เปิดขึ้น)"[:150]
@@ -376,13 +410,11 @@ class OcrFallbackView(kit.OwnerView):
         super().__init__(author, timeout=300)
         self.author = author
         for cand in candidates[:4]:  # leave row 4 for CloseButton (Discord 5-row limit)
-            display_name = getattr(cand, "display_name", "")
-            if display_name:
-                subject = f"{cand.course_code} {display_name}".strip()[:100]
-            else:
-                subject = cand.course_code + (f" S.{cand.section}" if cand.section else "")
+            subject = f"{cand.course_code} {getattr(cand, 'display_name', '')}".strip()[:100]
             prof = getattr(cand, "professor", "") or ""
-            self.add_item(OcrPrefillDaySelect(db_collection, subject, prefill_prof=prof))
+            self.add_item(OcrPrefillDaySelect(
+                db_collection, subject, prefill_prof=prof, prefill_section=cand.section_label
+            ))
         self.add_item(kit.CloseButton(label="ปิดเมนู", text="ปิดเมนูแล้ว", row=min(len(self.children), 4)))
 
 
@@ -392,7 +424,7 @@ class delSubjectSelect(BaseSubjectSelect):
 
     async def callback(self, interaction: discord.Interaction):
         selected_value = self.values[0]
-        name, day_key, time, room , prof= await self._find_subject_data(selected_value)
+        name, day_key, time, room, prof, _ = await self._find_subject_data(selected_value)
 
         if name:
             view = ConfirmView(
@@ -400,6 +432,7 @@ class delSubjectSelect(BaseSubjectSelect):
                 user_id=self.author.id,
                 day_key=day_key,
                 subject_name=name,
+                subject_time=time,
                 subject_room=room,
                 subject_professor=prof,
                 original_msg=interaction.message
@@ -419,7 +452,7 @@ class editSubjectSelect(BaseSubjectSelect):
         
     async def callback(self, interaction: discord.Interaction):
         selected_value = self.values[0]
-        name, day_key, time, room, prof = await self._find_subject_data(selected_value)
+        name, day_key, time, room, prof, section = await self._find_subject_data(selected_value)
 
         if not name:
             await interaction.response.send_message(embed=kit.error(description="ไม่พบข้อมูล"), ephemeral=True)
@@ -431,6 +464,7 @@ class editSubjectSelect(BaseSubjectSelect):
                             room_=room,
                             date_=day_key,
                             prof_ = prof,
+                            section_=section,
                             original_msg=interaction.message
                             ) 
         await interaction.response.send_modal(modal)
@@ -447,12 +481,13 @@ class ConfirmView(kit.OwnerView):
     """Delete confirmation. Only the person who opened the menu can confirm or cancel it."""
     not_owner_text = "ปุ่มนี้ไม่ใช่ของคุณนะ!"
 
-    def __init__(self, db, user_id, day_key, subject_name, subject_room, subject_professor, original_msg):
+    def __init__(self, db, user_id, day_key, subject_name, subject_time, subject_room, subject_professor, original_msg):
         super().__init__(_IdOnly(user_id), timeout=60)
         self.db = db
         self.user_id = user_id
         self.day_key = day_key
         self.subject_name = subject_name
+        self.subject_time = subject_time
         self.subject_room = subject_room
         self.subject_professor = subject_professor
         self.original_message = original_msg
@@ -461,7 +496,8 @@ class ConfirmView(kit.OwnerView):
     async def confirm(self, interaction: discord.Interaction, button: ui.Button):
         try:
             await self.db.delete(
-                self.user_id, self.day_key, self.subject_name, self.subject_room, self.subject_professor
+                self.user_id, self.day_key, self.subject_name, self.subject_time,
+                self.subject_room, self.subject_professor
             )
         except Exception as exc:
             print(f"[SCHEDULE] Failed to delete class: {type(exc).__name__}: {exc}", flush=True)
@@ -628,24 +664,35 @@ class AmbiguousCourse:
 
 async def write_course_to_schedule(db_collection, user_id: int, course: CourseClass):
     """Pushes one meeting entry per day the course meets, in the same shape AddClassModal
-    writes. Returns (added, skipped_as_duplicate)."""
+    writes. A meeting that is already saved only gets its section filled in if it has none.
+    Returns (added, skipped_as_duplicate, sections_filled)."""
     existing = await db_collection.get(user_id) or {}
     subject_name = f"{course.coursecode} {course.coursename}".strip()[:100]
     professor = format_instructors(course.classinstructorname)
 
-    added, skipped = 0, 0
+    added, skipped, filled = 0, 0, 0
     for entry in parse_classtime(course.classtime):
         time_str = f"{entry.start_time}-{entry.end_time}"
-        already_there = any(
-            s.get("name") == subject_name and s.get("time") == time_str
-            for s in existing.get(entry.day_en, [])
-        )
-        if already_there:
+        # When OCR read no section, to_course_class() still puts a stand-in "S.1" in classtime.
+        section = entry.section if course.sectioncode else ""
+        # Match on course code: the same class is saved under its Thai name when it came from
+        # the screenshot and its English name when it came from the Reg API.
+        saved = next((
+            s for s in existing.get(entry.day_en, [])
+            if s["name"].split(" ")[0] == course.coursecode and s["time"] == time_str
+        ), None)
+        if saved is None:
+            await db_collection.add(user_id, entry.day_en, subject_name, time_str, entry.room, professor, section)
+            added += 1
+        elif section and not saved["section"]:
+            await db_collection.update(
+                user_id, entry.day_en, saved["name"], time_str,
+                saved["name"], time_str, saved["room"], saved["professor"], section,
+            )
+            filled += 1
+        else:
             skipped += 1
-            continue
-        await db_collection.add(user_id, entry.day_en, subject_name, time_str, entry.room, professor)
-        added += 1
-    return added, skipped
+    return added, skipped, filled
 
 
 def _section_option_label(course: CourseClass) -> str:
@@ -708,13 +755,16 @@ class OcrReviewView(kit.OwnerView):
             child.disabled = True
         await interaction.response.edit_message(content="⏳ กำลังบันทึกลงตาราง...", view=self)
 
-        total_added, total_skipped = 0, 0
+        total_added, total_skipped, total_filled = 0, 0, 0
         failed_courses: list[str] = []
         for course in to_add:
             try:
-                added, skipped = await write_course_to_schedule(self.db_collection, interaction.user.id, course)
+                added, skipped, filled = await write_course_to_schedule(
+                    self.db_collection, interaction.user.id, course
+                )
                 total_added += added
                 total_skipped += skipped
+                total_filled += filled
             except Exception as exc:
                 print(
                     f"[OCR] Failed writing course {course.coursecode}: {type(exc).__name__}: {exc}",
@@ -727,6 +777,8 @@ class OcrReviewView(kit.OwnerView):
         succeeded_count = len(to_add) - len(failed_courses)
         if succeeded_count > 0:
             lines.append(f"✅ เพิ่มแล้ว {succeeded_count} วิชา ({total_added} คาบเรียนต่อสัปดาห์)")
+        if total_filled:
+            lines.append(f"🔖 เติมตอนเรียนให้ {total_filled} คาบที่มีอยู่แล้วในตาราง")
         if total_skipped:
             lines.append(f"⏭️ ข้าม {total_skipped} คาบที่มีอยู่แล้วในตาราง")
         if failed_courses:

@@ -139,6 +139,26 @@ async def test_pagination_buttons_and_close():
     assert any(isinstance(c, kit.CloseButton) for c in view.children)
 
 
+async def test_class_schedule_shows_section_only_when_known():
+    user = SimpleNamespace(id=1, display_name="u", display_avatar=SimpleNamespace(url="http://x/a.png"))
+    lab = {"name": "040613201 COM PROG", "room": "78-621", "professor": "Dr A"}
+    day = ("พุธ (Wed)", [{**lab, "time": "10:30-12:30", "section": "L.1"},
+                         {**lab, "time": "08:30-10:30", "section": "S.1"},
+                         {**lab, "time": "13:00-15:00", "section": ""}])
+    text = ClassEmbedStrategy().create_embed([day], 0, 1, user).fields[0].value
+    details = [line for line in text.splitlines() if line.startswith("╚")]
+    assert details == ["╚ **S.1** | **78-621** | 👨‍🏫 **Dr A**",
+                       "╚ **L.1** | **78-621** | 👨‍🏫 **Dr A**",
+                       "╚ **78-621** | 👨‍🏫 **Dr A**"]
+
+
+async def test_class_schedule_day_never_exceeds_discords_field_limit():
+    user = SimpleNamespace(id=1, display_name="u", display_avatar=SimpleNamespace(url="http://x/a.png"))
+    busy = [{"name": "N" * 100, "time": f"{h:02d}:00-{h + 1:02d}:00", "room": "78-621",
+             "professor": "P" * 283, "section": "S.1"} for h in range(8, 12)]
+    assert len(ClassEmbedStrategy().create_embed([("Mon", busy)], 0, 1, user).fields[0].value) <= 1024
+
+
 async def test_result_embeds_use_one_palette():
     assert kit.success("t", "d").color == kit.OK
     assert kit.error(description="x").description.startswith("❌")
