@@ -195,7 +195,7 @@ icacls "$sshDir\authorized_keys" /inheritance:r /grant "hermes:R" /grant "SYSTEM
    ssh mypc "echo ok && uname -a"
    ```
 3. หากผลลัพธ์แสดง `ok` พร้อมระบบของ Git Bash (MINGW64...) แสดงว่าการเชื่อมต่อเสร็จสมบูรณ์ 100%!
-4. ทดสอบพิมพ์แชทหาบอทใน Discord หรือ Telegram เช่น:
+4. ทดสอบพิมพ์แชทหาบอทใน **DM** (ใน server Hermes ไม่มี terminal ดูหัวข้อ 6) เช่น:
    > *"ลองเช็ค disk space บน PC ผ่าน ssh mypc ให้หน่อย"*
 
 ---
@@ -203,6 +203,7 @@ icacls "$sshDir\authorized_keys" /inheritance:r /grant "hermes:R" /grant "SYSTEM
 ## 🛡️ 6. Security Checklist (รายการตรวจสอบความปลอดภัย)
 
 - [x] **Allowlist เฉพาะ User ID ของตนเอง**: ใส่ User ID ของคุณใน `DISCORD_ALLOWED_USERS` หรือ `TELEGRAM_ALLOWED_USERS` เสมอ เพื่อป้องกันไม่ให้คนอื่นใน Discord/Telegram สั่งบอทได้
+- [x] **เครื่องมือเต็มมีเฉพาะใน DM ของเจ้าของ**: ใน server และ thread ทุกคนรวมทั้งเจ้าของได้แค่ `clarify`, `web`, `todo` เพราะคนใน thread ใช้บทสนทนาเดียวกัน คนอื่นจึงฝังคำสั่งไว้ให้ Hermes ทำด้วยสิทธิ์เจ้าของได้ (ตั้งที่ `discord.tool_permissions` ใน `config/config.yaml`)
 - [x] **ปิด YOLO Mode (เปิด Command Approval ไว้)**: Hermes จะถามการยืนยันก่อนรันคำสั่งอันตราย (Dangerous Commands) เสมอ
 - [x] **จำกัดสิทธิ์ผู้ใช้บน Windows**: ใช้ dedicated non-admin user (`hermes`) สำหรับรันคำสั่ง
 - [x] **Tailscale ACL แคบที่สุด**: อนุญาตเฉพาะ `tag:hermes` เข้า `dst: Windows_PC:22` เท่านั้น ไม่เปิดสิทธิ์เข้าเครื่องอื่นๆ ใน Tailnet

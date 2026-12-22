@@ -62,6 +62,10 @@ discord:
   reactions: false
   allow_admin_from:
     - '273760138135863296'
+  # Full tools (terminal, SSH to the PC) exist only in the owner's DM. Everyone in a server
+  # thread shares one conversation, so there anybody could plant text that acts with the
+  # owner's tools. No `skills` or `session_search` for others: they write skill files and
+  # search every past chat, the owner's DMs included.
   tool_permissions:
     dm_owner:
       mode: full
@@ -70,19 +74,20 @@ discord:
       safe_toolsets:
         - clarify
         - web
-        - skills
-        - session_search
         - todo
     guild:
       mode: restricted
       safe_toolsets:
         - clarify
         - web
-        - skills
-        - session_search
         - todo
+    # Spelled out rather than removed: sync-local.py merges, so a local copy would keep `full`.
     guild_owner:
-      mode: full
+      mode: restricted
+      safe_toolsets:
+        - clarify
+        - web
+        - todo
     owner_id: '273760138135863296'
   trigger_words:
     - mochi
