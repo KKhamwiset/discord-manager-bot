@@ -229,6 +229,11 @@ icacls "$sshDir\authorized_keys" /inheritance:r /grant "hermes:R" /grant "SYSTEM
   - `prompt.env.txt` — ใช้แทนส่วน `REMOTE MACHINE (mypc)` ใน `agent.system_prompt`
 - `memories/`, `cron/`, `auth.json`, `.env` ไม่ถูก sync (เป็นข้อมูล runtime ของแต่ละเครื่อง)
 
+### ให้ Hermes รันคำสั่งของ Mochi Bot
+ถามว่า *"โมจิ ตารางเรียนวันนี้มีอะไร"* แล้ว Hermes จะตอบโดยจบข้อความด้วยบรรทัด `tmc` จากนั้น Mochi Bot (ใช้บัญชี Discord เดียวกัน) จะรันคำสั่งนั้น**ในชื่อของคนที่ถาม** ซึ่งดูจากข้อความที่ Hermes reply ถึง ไม่ได้ดูจากสิ่งที่ AI เขียน
+- เพิ่มหรือลดคำสั่ง: แก้ `HERMES_COMMANDS` ใน `main_bot/main.py` และตาราง 🤖 ใน `config/SOUL.md` ให้ตรงกัน
+- ใส่ได้เฉพาะคำสั่งที่ไม่เปลี่ยนอะไรจนกว่าคนถามจะกดเอง และไม่โชว์ข้อมูลที่คนอื่นดูไม่ได้
+
 ### Hermes เวอร์ชันและ patch
 - Dockerfile ล็อก Hermes ไว้ที่ `HERMES_COMMIT` (upstream เดียวกับเครื่อง Conde) แล้ว `git am` patch ใน `hermes/patches/`
 - patch เหล่านี้เพิ่ม `discord.trigger_words` และ `discord.tool_permissions` ซึ่ง **upstream ไม่มี** — ถ้าติดตั้ง Hermes โดยไม่มี patch ค่าจำกัดสิทธิ์ใน guild จะถูกเพิกเฉย

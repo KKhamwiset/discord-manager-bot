@@ -59,6 +59,14 @@ Mochi Bot is equipped with a health-check monitor (`main_bot/cogs/system/heartbe
 
 ---
 
+## 🤖 Hermes Runs Bot Commands
+Hermes and Mochi Bot log in with the **same Discord account**, so the bot also receives everything Hermes says. When a Hermes reply has a line that is just `tmc`, `_run_for_asker` in `main_bot/main.py` runs that command as the person Hermes replied to.
+- Only commands in `HERMES_COMMANDS` run. Never add one that changes something without the user's own click, or that shows private data: anyone can talk Hermes into writing a command.
+- Hermes learns the commands from the 🤖 table in `hermes/config/SOUL.md`; keep both in step (`tests/test_hermes_commands.py` checks).
+- Never take the user's identity from mentions or from the AI's text.
+
+---
+
 ## 🧹 Historical Refactors (CRITICAL)
 - **Homework Feature REMOVED**: The homework manager has been entirely deprecated.
   - `cogs/academic/homework_manager.py` has been **deleted**.

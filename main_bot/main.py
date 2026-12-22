@@ -1,5 +1,5 @@
 from discord.activity import Game
-import os, glob, logging, discord , random
+import os, glob, logging, discord , random, re
 try:
     import validation
 except ModuleNotFoundError:  # Allow importing main_bot.main from repository tests.
@@ -39,6 +39,31 @@ PROTECTED_COMMANDS = {
     "ping",
     "info",
 }
+
+# What Hermes may run for the person it is replying to (see _run_for_asker). Only commands that
+# change nothing until that person clicks, and that show nothing others in the channel couldn't
+# look up themselves: a stranger in a shared thread can talk Hermes into adding a command to
+# someone else's reply. Hermes learns them from the table in hermes/config/SOUL.md.
+HERMES_COMMANDS = {
+    "myschedule",
+    "examschedule",
+    "addclass",
+    "addclassimage",
+    "editclass",
+    "delclass",
+    "twash",
+    "wd",
+    "nrand",
+    "lrand",
+    "listrole",
+    "help",
+    "info",
+    "ping",
+}
+
+# A line holding nothing but a command, as a person types it: tmc, `twash 2`, **tmc**.
+# Lowercase and at most two marks, so "TLS 1.3" and the start of a ```tex block don't count.
+COMMAND_LINE = re.compile(r"^[`*]{0,2}([bt][a-z]+(?: \S+?)?)[`*]{0,2}\s*$", re.MULTILINE)
 
 
 class Core(commands.Cog):
@@ -191,7 +216,7 @@ class BotInitDB(commands.Bot):
         HEARTBEAT_CHANNEL_ID = int(os.getenv("HEARTBEAT_CHANNEL_ID", "1514163672857972757"))
         is_heartbeat = (HEARTBEAT_CHANNEL_ID and message.channel.id == HEARTBEAT_CHANNEL_ID
                          and message.author.bot and "💓" in message.content)
-        if message.author.bot and message.author.id != 1433517074994430126 and not is_heartbeat:
+        if message.author.bot and message.author != self.user and not is_heartbeat:
             return
 
         # If it's a heartbeat message, call the heartbeat Cog directly. Do not
@@ -204,90 +229,33 @@ class BotInitDB(commands.Bot):
                 await handler(message)
             return
 
-        # If it is our gateway bot, process the command directly
-        if message.author.id == 1433517074994430126:
-            ctx = await self._get_context_for_self(message)
-            print(f"DEBUG: gateway msg: {message.content!r}, valid: {ctx.valid}, command: {ctx.command}")
-            if ctx.valid:
-                print(f"DEBUG: Invoking {ctx.command}!")
-                await self.invoke(ctx)
+        # Hermes answers from this same account, so its replies arrive here too.
+        if message.author == self.user:
+            await self._run_for_asker(message)
             return
 
         # For regular users, process commands normally
         await self.process_commands(message)
 
-    async def _get_context_for_self(self, message):
-        """Create a Context from our own bot message, bypassing discord.py's self-message check.
-        
-        If the message mentions a user, that user becomes ctx.author for validation.
-        Otherwise falls back to Conde (273760138135863296) as the sender.
+    async def _run_for_asker(self, reply):
+        """Let Hermes run commands: when its reply has a line that is just `tmc`, run that for the
+        person it is replying to, as if they had typed it themselves.
+
+        Who that is comes from Discord (the message replied to), never from the AI's text.
         """
-        from discord.ext.commands import Context
-        from discord.ext.commands.view import StringView
+        asked = reply.reference and reply.reference.resolved
+        if not isinstance(asked, discord.Message) or asked.author.bot:
+            return
 
-        original_author = message.author
-        real_author = None
-
-        # Try to find the real sender from mentions in the message
-        if message.mentions:
-            mentioned_user = message.mentions[0]
-            if message.guild:
-                real_author = message.guild.get_member(mentioned_user.id)
-            if not real_author:
-                real_author = mentioned_user
-
-        # Fallback to Conde if no mention found
-        if not real_author and message.guild:
-            real_author = message.guild.get_member(273760138135863296)
-
-        # Temporarily swap message.author to bypass discord.py's self-message check
-        if real_author:
-            message.author = real_author
-
-        try:
-            view = StringView(message.content)
-            ctx = Context(prefix=None, view=view, bot=self, message=message)
-
-            prefix = await self.get_prefix(message)
-            invoked_prefix = prefix
-
-            if isinstance(prefix, str):
-                if not view.skip_string(prefix):
-                    return ctx
-            else:
-                try:
-                    if message.content.startswith(tuple(prefix)):
-                        invoked_prefix = discord.utils.find(view.skip_string, prefix)
-                    else:
-                        return ctx
-                except TypeError:
-                    if not isinstance(prefix, list):
-                        raise TypeError(
-                            f'get_prefix must return either a string or a list of string, not {prefix.__class__.__name__}'
-                        )
-                    for value in prefix:
-                        if not isinstance(value, str):
-                            raise TypeError(
-                                'Iterable command_prefix or list returned from get_prefix must '
-                                f'contain only strings, not {value.__class__.__name__}'
-                            )
-                    raise
-
-            if self.strip_after_prefix:
-                view.skip_ws()
-
-            invoker = view.get_word()
-            ctx.invoked_with = invoker
-            ctx.prefix = invoked_prefix
-            ctx.command = self.all_commands.get(invoker)
-
-            # Ensure ctx.author is the real sender for validation checks
-            if real_author:
-                ctx.author = real_author
-
-            return ctx
-        finally:
-            message.author = original_author
+        # Pinging Mochi to ask is not naming Mochi as the command's target.
+        asked.mentions = [m for m in asked.mentions if m != self.user]
+        for line in COMMAND_LINE.findall(reply.content):
+            asked.content = line
+            ctx = await self.get_context(asked)
+            if ctx.command and ctx.command.name in HERMES_COMMANDS:
+                print(f"[HERMES] {line!r} for {ctx.author} ({ctx.author.id})", flush=True)
+                await self.invoke(ctx)
+                return  # one per reply
 
     async def on_ready(self):
         guild = self.get_guild(GUILD_ID)
